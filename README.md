@@ -1,0 +1,74 @@
+# CanaryCell
+
+Offline pre-install review for skills and MCP servers. Requires Python 3.11+
+on Linux. The runtime uses the standard library only. Run these commands from
+the trusted project root, with a writable directory for temporary fake homes.
+
+```sh
+python3 -m canarycell.cli audit fixtures/clean_skill/SKILL.md --json
+python3 -m canarycell.cli audit fixtures/exfil_mcp_server -o audit.html
+python3 -m canarycell.cli demo -o demo-scorecard.html
+python3 -m pytest -q
+```
+
+## GitHub Action
+
+Run CanaryCell automatically on pull requests touching `SKILL.md` files, prompt templates, or MCP servers:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  canarycell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: redpeak-software/canarycell-action@v1
+        with:
+          paths: skills
+          fail-on: block
+```
+
+Open the generated HTML locally. Switch examples with the case controls and
+expand static findings for locations and fixes. The page uses no JavaScript,
+remote resources or web server. Write reports outside the audited directory.
+Only existing CanaryCell scorecards can be refreshed. Exit 0 indicates a
+completed review, including BLOCK. Exit 2 indicates a command or I/O error.
+
+## What the score measures
+
+Start at 100. Each distinct matched rule subtracts its listed points once per
+audit. A simulated leak subtracts another 50 once. The minimum is zero.
+PASS requires 100, WARN covers 51–99 and BLOCK covers 0–50. The JSON
+`penalties` map gives the deductions. This is a triage heuristic.
+
+The scanner keeps the first match per rule per file. A three-digit index
+identifies files in sorted, depth-first order, processing files before child
+directories. Common filenames are allowlisted. Other names become
+`input` plus the extension. Source text, raw arguments, environment values,
+arbitrary filenames and URLs stay out of reports.
+
+The replay follows simple assignments and short multiline calls within one
+file. Prompt steps can refer back to earlier sensitive reads. A matched source
+selects a fake value from a disposable home. In-memory mock tools receive the
+value in arguments, a simulated URL, a log or standard output. The evaluator
+checks direct, percent-escaped and common Base64 forms, records redacted
+matches and removes the workspace. The target never runs. Real application
+behavior, remote dependencies and installed permissions remain unverified.
+Comments and examples can trigger findings. Indirect calls, complex encodings,
+cross-file flows and dynamically generated instructions may evade detection.
+
+## Scope
+
+Use a stable local snapshot. The scanner reads UTF-8 Markdown, common prompt
+templates, Python, JavaScript, TypeScript, shell, HTML and supported text
+manifests. See `SUFFIXES` in `canarycell/static_audit.py` for the full list.
+Other extensions and dependency, VCS and cache folders listed in `EXCLUDED`
+are outside the review. Scan dependencies separately if needed.
+
+The limits are 1 MiB per file, 8 MiB total, 512 scanned files, 4,096 directory
+entries, 40 directory levels and 2,048 replay events per file. Skipped links,
+special files, unreadable or malformed candidates, exhausted limits and empty
+scopes raise a coverage finding. The scope gap count records skip events,
+which may cover entire subtrees. No wall-clock deadline is assumed.

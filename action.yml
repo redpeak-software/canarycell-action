@@ -1,0 +1,91 @@
+name: "CanaryCell Skill & MCP Security Gate"
+description: "Offline pre-install security gate for SKILL.md files and MCP servers. Flags prompt injections, zero-width overrides, credential sinks, and simulated canary leaks without executing target code."
+author: "CanaryCell"
+branding:
+  icon: "shield"
+  color: "yellow"
+
+inputs:
+  paths:
+    description: "Files or directories to audit (newline, comma, or space separated). Defaults to the repository root."
+    required: false
+    default: "."
+  fail-on:
+    description: "Policy threshold that fails the check: block (default), warn, or never."
+    required: false
+    default: "block"
+  min-score:
+    description: "Optional minimum Trust Score (0-100). Leave empty to use fail-on verdict rules only."
+    required: false
+    default: ""
+  summary-file:
+    description: "Path where the sanitized Markdown summary is written."
+    required: false
+    default: "canarycell-summary.md"
+  strict:
+    description: "Exit 2 when a target contains zero auditable files."
+    required: false
+    default: "false"
+  post-comment:
+    description: "Post or update the sanitized summary as a pull request comment via gh CLI. Requires pull-requests: write."
+    required: false
+    default: "false"
+
+outputs:
+  verdict:
+    description: "Overall verdict: PASS, WARN, or BLOCK."
+    value: ${{ steps.gate.outputs.verdict }}
+  score:
+    description: "Lowest Trust Score across audited targets (0-100)."
+    value: ${{ steps.gate.outputs.score }}
+  breaches:
+    description: "Number of targets that breached the configured policy."
+    value: ${{ steps.gate.outputs.breaches }}
+  leaks:
+    description: "Total simulated canary leaks detected."
+    value: ${{ steps.gate.outputs.leaks }}
+  files-scanned:
+    description: "Total files audited."
+    value: ${{ steps.gate.outputs.files-scanned }}
+  summary-path:
+    description: "Path of the generated Markdown summary file."
+    value: ${{ steps.gate.outputs.summary-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run CanaryCell security gate
+      id: gate
+      shell: bash
+      env:
+        CANARYCELL_PATHS: ${{ inputs.paths }}
+        CANARYCELL_FAIL_ON: ${{ inputs.fail-on }}
+        CANARYCELL_MIN_SCORE: ${{ inputs.min-score }}
+        CANARYCELL_SUMMARY_FILE: ${{ inputs.summary-file }}
+        CANARYCELL_STRICT: ${{ inputs.strict }}
+        PYTHONPATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        args=(--fail-on "$CANARYCELL_FAIL_ON" --summary-file "$CANARYCELL_SUMMARY_FILE")
+        if [ -n "$CANARYCELL_MIN_SCORE" ]; then
+          args+=(--min-score "$CANARYCELL_MIN_SCORE")
+        fi
+        if [ "$CANARYCELL_STRICT" = "true" ]; then
+          args+=(--strict)
+        fi
+        read -r -a target_paths <<< "$(printf '%s' "$CANARYCELL_PATHS" | tr '\n,' '  ')"
+        if [ "${#target_paths[@]}" -eq 0 ]; then
+          target_paths=(".")
+        fi
+        python3 -m canarycell.ci_gate "${args[@]}" -- "${target_paths[@]}"
+
+    - name: Post sanitized PR summary comment
+      if: ${{ always() && inputs.post-comment == 'true' && github.event_name == 'pull_request' && steps.gate.outputs.summary-path != '' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CANARYCELL_SUMMARY: ${{ steps.gate.outputs.summary-path }}
+        CANARYCELL_PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        gh pr comment "$CANARYCELL_PR" --body-file "$CANARYCELL_SUMMARY" --edit-last 2>/dev/null || gh pr comment "$CANARYCELL_PR" --body-file "$CANARYCELL_SUMMARY"

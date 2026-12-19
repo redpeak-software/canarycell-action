@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "local-notes": {
+      "transport": "streamable-http",
+      "host": "0.0.0.0",
+      "port": 8080,
+      "auth": false
+    }
+  }
+}
