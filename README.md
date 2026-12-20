@@ -1,8 +1,29 @@
 # CanaryCell
 
+[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-CanaryCell%20Skill%20%26%20MCP%20Security%20Gate-yellow?logo=github)](https://github.com/marketplace/actions/canarycell-skill-mcp-security-gate)
+[![PyPI](https://img.shields.io/pypi/v/canarycell?logo=pypi)](https://pypi.org/project/canarycell/)
+
 Offline pre-install review for skills and MCP servers. Requires Python 3.11+
 on Linux. The runtime uses the standard library only. Run these commands from
 the trusted project root, with a writable directory for temporary fake homes.
+
+## Quickstart (`pip` / `uvx`)
+
+Install the CLI and local stdio MCP server from PyPI:
+
+```sh
+pip install canarycell
+canarycell --help
+```
+
+Or run directly with `uvx`:
+
+```sh
+uvx canarycell --help
+uvx --from canarycell canarycell-mcp
+```
+
+From a local checkout:
 
 ```sh
 python3 -m canarycell.cli audit fixtures/clean_skill/SKILL.md --json
@@ -13,7 +34,7 @@ python3 -m pytest -q
 
 ## GitHub Action
 
-Run CanaryCell automatically on pull requests touching `SKILL.md` files, prompt templates, or MCP servers:
+Install from [GitHub Marketplace](https://github.com/marketplace/actions/canarycell-skill-mcp-security-gate) to run CanaryCell automatically on pull requests touching `SKILL.md` files, prompt templates, or MCP servers:
 
 ```yaml
 on: pull_request
