@@ -107,4 +107,15 @@ Want to audit MCP server configs or `SKILL.md` files on demand via REST API or a
 - **Model Integrity Lockfile Action:** [redpeak-software/weightlock-action](https://github.com/redpeak-software/weightlock-action)
 - **SQL Cost Gate (GitHub Marketplace):** [QueryTroll SQL Cost Gate](https://github.com/marketplace/actions/querytroll-sql-cost-gate)
 - **Agent Skills CLI:** `npx skills add redpeak-software/skills`
+- **IDE Extension (Open VSX — VS Code / Cursor / Windsurf):** [CanaryCell MCP & Skill Security Linter](https://open-vsx.org/extension/redpeak-software/canarycell-mcp-security-linter)
+- **Python CLI & MCP Server (PyPI):** `pip install canarycell` ([pypi.org/project/canarycell](https://pypi.org/project/canarycell/))
+- **Paid Offline Developer & Ops Tools (itch.io):** [redpeaksoftware.itch.io](https://redpeaksoftware.itch.io/) (`$15–$39` instant download)
 - **Publisher:** [Red Peak Software](https://redpeaksoftware.com/)
+
+## License, Non-Affiliation & AS-IS Disclaimer
+
+MIT licensed (see [LICENSE](LICENSE)) — Copyright (c) 2026 Red Peak Software LLC (Wyoming, USA).
+
+**Independent Publisher & Non-Affiliation:** CanaryCell is independent software published by Red Peak Software LLC and is not affiliated with, endorsed by, or sponsored by Anthropic PBC (Claude / Model Context Protocol), OpenAI, Cursor, Google, GitHub, Inc., or Apify Technologies s.r.o.
+
+**AS-IS Notice:** Security findings are deterministic static triage signals provided **AS IS** without warranty of any kind and do not guarantee detection of all vulnerabilities or runtime threats. Support: `support@redpeaksoftware.com`.
