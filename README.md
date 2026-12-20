@@ -72,3 +72,18 @@ entries, 40 directory levels and 2,048 replay events per file. Skipped links,
 special files, unreadable or malformed candidates, exhausted limits and empty
 scopes raise a coverage finding. The scope gap count records skip events,
 which may cover entire subtrees. No wall-clock deadline is assumed.
+
+## Hosted API / Paid MCP Tool (Pay-Per-Audit)
+
+Want to audit MCP server configs or `SKILL.md` files on demand via REST API or as a hosted MCP tool?
+
+- **[MCP Security Auditor on Apify Store](https://apify.com/redpeaksoftware/redpeak-mcp-security-auditor)** — `$0.10/audit` pay-per-audit hosted security review (no monthly subscription).
+
+## Related Tools & Skills
+
+- **55-Fixture Security Benchmark:** [redpeak-software/mcp-security-benchmarks](https://github.com/redpeak-software/mcp-security-benchmarks)
+- **Agent Session Flight Recorder & CI Gate:** [redpeak-software/tracekeel-action](https://github.com/redpeak-software/tracekeel-action)
+- **Model Integrity Lockfile Action:** [redpeak-software/weightlock-action](https://github.com/redpeak-software/weightlock-action)
+- **SQL Cost Gate (GitHub Marketplace):** [QueryTroll SQL Cost Gate](https://github.com/marketplace/actions/querytroll-sql-cost-gate)
+- **Agent Skills CLI:** `npx skills add redpeak-software/skills`
+- **Publisher:** [Red Peak Software](https://redpeaksoftware.com/)

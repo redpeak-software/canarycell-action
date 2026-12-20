@@ -1,5 +1,5 @@
 name: "CanaryCell Skill & MCP Security Gate"
-description: "Offline pre-install security gate for SKILL.md files and MCP servers. Flags prompt injections, zero-width overrides, credential sinks, and simulated canary leaks without executing target code."
+description: "Offline security gate for SKILL.md files and MCP servers. Flags prompt injections, credential sinks, and canary leaks."
 author: "CanaryCell"
 branding:
   icon: "shield"
