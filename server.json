@@ -1,0 +1,70 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.redpeak-software/canarycell-action",
+  "title": "CanaryCell Security Gate",
+  "description": "Offline pre-install security scanner for SKILL.md files and MCP servers over read-only stdio.",
+  "version": "1.0.1",
+  "websiteUrl": "https://github.com/redpeak-software/canarycell-action",
+  "repository": {
+    "url": "https://github.com/redpeak-software/canarycell-action",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "canarycell",
+      "version": "1.0.1",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--from",
+          "value": "canarycell==1.0.1"
+        },
+        {
+          "type": "positional",
+          "value": "canarycell-mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "license": "MIT",
+      "protocolVersions": [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05"
+      ],
+      "requiresNetwork": false,
+      "independenceNotice": "CanaryCell is independent software developed by Red Peak Software LLC and is not affiliated with or endorsed by Anthropic, OpenAI, Cursor, Google, or GitHub.",
+      "localCheckoutCommand": {
+        "command": "python3",
+        "args": [
+          "-m",
+          "canarycell.mcp_server"
+        ]
+      },
+      "packagingPrerequisite": "Published canarycell==1.0.1 to PyPI with console script canarycell-mcp = canarycell.mcp_server:main and README marker 'mcp-name: io.github.redpeak-software/canarycell-action'.",
+      "tools": [
+        {
+          "name": "canarycell_scan_text",
+          "description": "Scan untrusted SKILL.md, prompt template, MCP config, or source text offline for prompt injection, credential exfiltration, supply-chain droppers, and wildcard binds. Never executes code."
+        },
+        {
+          "name": "canarycell_scan_path",
+          "description": "Audit a local file or directory of skills, prompts, or MCP servers offline with simulated canary replay. Never executes target code."
+        },
+        {
+          "name": "canarycell_list_rules",
+          "description": "List all built-in CanaryCell static security rules, point deductions, scoring thresholds, and remediations."
+        }
+      ]
+    }
+  }
+}
