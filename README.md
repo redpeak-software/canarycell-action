@@ -118,16 +118,17 @@ Want to audit MCP server configs or `SKILL.md` files on demand via REST API or a
 
 ## Related Tools, Companion Scanners & Benchmarks
 
+- **Free Browser MCP & `SKILL.md` Scanner (Zero Upload):** [redpeaksoftware.com/mcp-audit](https://redpeaksoftware.com/mcp-audit) — scan `mcp.json`, tool schemas, and `SKILL.md` files locally in your browser (`SKL-001`–`SKL-004`, `connect-src 'none'`)
 - **IDE Extensions (VS Code / Cursor / Windsurf):** [VS Code Marketplace (`redpeak-software.canarycell-mcp-security-linter`)](https://marketplace.visualstudio.com/items?itemName=redpeak-software.canarycell-mcp-security-linter) · [Open VSX](https://open-vsx.org/extension/redpeak-software/canarycell-mcp-security-linter)
 - **Model Weight Security Scanner (`604 MB/s` pure Go):** [`redpeak-software/weightlock-go`](https://github.com/redpeak-software/weightlock-go) ([`v1.0.0` release](https://github.com/redpeak-software/weightlock-go/releases/tag/v1.0.0)) — disk-speed `.safetensors`, `.gguf`, and PyTorch pickle RCE & AI-SBOM scanner (zero Python execution)
 - **Official MCP Registry:** [`io.github.redpeak-software/canarycell-action`](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.redpeak-software%2Fcanarycell-action/versions/latest)
-- **DEV.to MCP Security Benchmark Post:** [Static MCP Security Auditing Before Install: Real Prompt-Injection & Exfiltration Fixtures](https://dev.to/redpeaksoftware/static-mcp-security-auditing-before-install-real-prompt-injection-exfiltration-fixtures-24i1)
+- **DEV.to Security Deep Dives:** [LeaderboardCoup (`skills.sh`) Offline `SKILL.md` Audit](https://dev.to/redpeaksoftware/leaderboardcoup-skillssh-why-registry-safe-badges-missed-5050-malicious-ai-skills-and-318) · [Static MCP Security Auditing (55-Fixture Benchmark)](https://dev.to/redpeaksoftware/static-mcp-security-auditing-before-install-real-prompt-injection-exfiltration-fixtures-24i1)
 - **55-Fixture Security Benchmark:** [redpeak-software/mcp-security-benchmarks](https://github.com/redpeak-software/mcp-security-benchmarks)
 - **Agent Session Flight Recorder & CI Gate:** [redpeak-software/tracekeel-action](https://github.com/redpeak-software/tracekeel-action)
 - **Model Integrity Lockfile Action:** [redpeak-software/weightlock-action](https://github.com/redpeak-software/weightlock-action)
-- **SQL Cost Gate (GitHub Marketplace):** [QueryTroll SQL Cost Gate](https://github.com/marketplace/actions/querytroll-sql-cost-gate)
+- **SQL & dbt FinOps Gate (Live Team Plan):** [QueryTroll Founding Team (`$199/mo` via Paddle)](https://querytroll.com/pricing) · [Free MIT GitHub Action](https://github.com/marketplace/actions/querytroll-sql-cost-gate) · [`querytroll-go` (`14,054` models/sec)](https://github.com/redpeak-software/querytroll-go) · [`querytroll-ml` (PyPI)](https://pypi.org/project/querytroll-ml/)
 - **Agent Skills CLI:** `npx skills add redpeak-software/skills`
-- **Python CLI & MCP Server (PyPI):** `pip install canarycell` ([pypi.org/project/canarycell](https://pypi.org/project/canarycell/))
+- **Python CLI & MCP Server (PyPI):** `pip install -U canarycell` ([pypi.org/project/canarycell](https://pypi.org/project/canarycell/))
 - **Paid Offline Developer & Ops Tools (itch.io):** [redpeaksoftware.itch.io](https://redpeaksoftware.itch.io/) (`$15–$39` instant download)
 - **Publisher:** [Red Peak Software](https://redpeaksoftware.com/)
 
