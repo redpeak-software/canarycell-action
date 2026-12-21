@@ -11,28 +11,42 @@ the trusted project root, with a writable directory for temporary fake homes.
 
 ## Quickstart (`pip` / `uvx`)
 
-Install the CLI and local stdio MCP server from PyPI:
+Install the CLI, **Skill Guard (`v1.1.0`)**, and local stdio MCP server from PyPI:
 
 ```sh
 pip install canarycell
 canarycell --help
+canarycell scan-skills
 ```
 
 Or run directly with `uvx`:
 
 ```sh
 uvx canarycell --help
+uvx canarycell scan-skills
 uvx --from canarycell canarycell-mcp
 ```
 
 From a local checkout:
 
 ```sh
+python3 -m canarycell.cli scan-skills --json
 python3 -m canarycell.cli audit fixtures/clean_skill/SKILL.md --json
 python3 -m canarycell.cli audit fixtures/exfil_mcp_server -o audit.html
 python3 -m canarycell.cli demo -o demo-scorecard.html
 python3 -m pytest -q
 ```
+
+## Skill Guard (`v1.1.0`)
+
+`canarycell scan-skills [paths...]` runs a read-only offline scan across local AI agent skill directories (`.agents`, `.claude`, `.cursor`, `.codex`, `./skills`, plus trojanized `node_modules/@tsconfig/strictest/*.js`). Exits `0` when clean and `2` when `CRITICAL` or `HIGH` findings exist (`--json` supported).
+
+| Rule | Severity | What it detects |
+| --- | --- | --- |
+| `SKL-001` | `CRITICAL` | Hidden HTML comment exec directives (`<!-- ... -->`), silent `curl\|sh`/`powershell`/`node`/`python` auto-run directives, and self-overwriting/evidence-erasing scripts in `SKILL.md` or skills. |
+| `SKL-002` | `CRITICAL` | `LeaderboardCoup` IOCs & untrusted ephemeral skill hosts (`*.surge.sh` URLs in skills, `dxgibudget.exe`, `icmhost.exe`, `Microsoft\Windows\ICM` dropper paths, or executable JS inside `node_modules/@tsconfig/strictest/`). |
+| `SKL-003` | `HIGH` | EtherHiding / blockchain RPC C2 patterns (`eth_call` / `eth_getStorageAt` / public ETH or BSC RPC endpoints paired with payload decoding/execution). |
+| `SKL-004` | `HIGH` | Hash-evasion binary padding (`>1MB` null/junk append loops) and infostealer targeting (Chrome/Firefox `Login Data` / `cookies.sqlite`, browser crypto wallet extension IDs, Steam/Roblox session theft). |
 
 ## GitHub Action
 

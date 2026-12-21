@@ -6,8 +6,9 @@ from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
+from . import __version__
 from .report_html import render
-from .sandbox import PROJECT, audit
+from .sandbox import PROJECT, audit, scan_skills
 
 
 EXAMPLES = (
@@ -36,11 +37,18 @@ def save(output, html):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="canarycell", description="Local skill and MCP review")
+    parser.add_argument("--version", action="version", version=f"canarycell {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("audit", help="Inspect a local file or directory")
     check.add_argument("path", type=Path)
     check.add_argument("--json", action="store_true", help="Print a machine-readable report")
     check.add_argument("-o", "--output", type=Path, help="Write a standalone HTML scorecard")
+    skills = commands.add_parser(
+        "scan-skills",
+        help="Offline Skill Guard scan for AI agent skills (.agents, .claude, .cursor, .codex, ./skills)",
+    )
+    skills.add_argument("paths", nargs="*", type=Path, help="Optional skill files or directories to scan")
+    skills.add_argument("--json", action="store_true", help="Print a machine-readable Skill Guard report")
     demo = commands.add_parser("demo", help="Build the three-example scorecard")
     demo.add_argument("-o", "--output", type=Path, default=Path("demo-scorecard.html"))
     args = parser.parse_args(argv)
@@ -50,6 +58,21 @@ def main(argv=None):
             save(args.output, render(reports))
             print("Offline scorecard saved.")
             return 0
+        if args.command == "scan-skills":
+            result = scan_skills(args.paths or None)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                print(
+                    f"SKILL-GUARD {result['status']}  {result['score']}/100  ·  "
+                    f"{result['targets_scanned']} targets  ·  {result['files_scanned']} files  ·  "
+                    f"{result['critical_high_count']} CRITICAL/HIGH"
+                )
+                for hit in result["findings"]:
+                    sev = hit.get("severity", "MEDIUM")
+                    print(f"[{sev}] {hit['rule']}  {hit['target']}:{hit['file']}:{hit['line']}  {hit['title']}  —  {hit['fix']}")
+                print(f"Simulated leaks: {len(result['leaks'])}  ·  Target never executed")
+            return 2 if result["critical_high_count"] > 0 else 0
         result = audit(args.path)
         if args.output:
             if args.output.resolve() == args.path.resolve():

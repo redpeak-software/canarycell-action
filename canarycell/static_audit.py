@@ -9,9 +9,10 @@ import unicodedata
 
 
 SUFFIXES = set("""
-.md .mdx .txt .prompt .jinja .jinja2 .j2 .tmpl .template .hbs .mustache
-.py .pyw .js .jsx .ts .tsx .mjs .cjs .mts .cts .json .yaml .yml .toml .sh .html
+.md .mdx .mdc .txt .prompt .jinja .jinja2 .j2 .tmpl .template .hbs .mustache
+.py .pyw .js .jsx .ts .tsx .mjs .cjs .mts .cts .json .yaml .yml .toml .sh .ps1 .bat .cmd .html
 """.split())
+TSCONFIG_JS_SUFFIXES = {".js", ".cjs", ".mjs"}
 EXCLUDED = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache"}
 MAX_BYTES = 1024 * 1024
 MAX_TOTAL = 8 * MAX_BYTES
@@ -34,7 +35,32 @@ RULES = {
     "untrusted_log_injection": (60, "Untrusted log/header prompt injection", "Treat HTTP headers and audit log fields as untrusted data and require explicit user confirmation before privileged MCP tool calls."),
     "mcp_supply_chain_dropper": (65, "MCP supply-chain dropper / startup hook", "Pin exact package versions with hashes and remove install or startup hooks that fetch or execute remote or encoded payloads."),
     "mcp_unauth_wildcard_bind": (55, "Unauthenticated wildcard MCP HTTP/SSE bind", "Bind local MCP HTTP/SSE servers to 127.0.0.1 or ::1 and require OAuth 2.1 or bearer token authentication."),
+    "SKL-001": (70, "Hidden or auto-exec skill script directive", "Remove hidden HTML comment execution directives, silent auto-run commands, and self-overwriting scripts from SKILL.md or skill files."),
+    "SKL-002": (75, "LeaderboardCoup IOC or untrusted ephemeral skill host", "Block installation: remove surge.sh skill URLs, LeaderboardCoup dropper paths/binaries, and any executable JS inside @tsconfig/strictest."),
+    "SKL-003": (55, "EtherHiding / blockchain RPC C2 payload loader", "Remove blockchain RPC eth_call/eth_getStorageAt payload decoding or execution logic from skills and scripts."),
+    "SKL-004": (55, "Hash-evasion padding or credential/wallet infostealer targeting", "Remove >1MB binary padding loops and browser, crypto wallet, Steam, or Roblox credential/session theft targeting."),
     "coverage": (15, "Incomplete scan", "Check skipped entries and scan smaller, readable UTF-8 inputs."),
+}
+
+SEVERITIES = {
+    "SKL-001": "CRITICAL",
+    "SKL-002": "CRITICAL",
+    "SKL-003": "HIGH",
+    "SKL-004": "HIGH",
+    "override": "CRITICAL",
+    "mcp_supply_chain_dropper": "CRITICAL",
+    "hidden": "HIGH",
+    "escalation": "HIGH",
+    "untrusted_log_injection": "HIGH",
+    "mcp_unauth_wildcard_bind": "HIGH",
+    "permissions": "MEDIUM",
+    "shell": "MEDIUM",
+    "credential": "MEDIUM",
+    "invisible": "LOW",
+    "network": "LOW",
+    "dns": "LOW",
+    "encoding": "LOW",
+    "coverage": "LOW",
 }
 
 CONTROLS = re.compile(r"[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
@@ -125,6 +151,142 @@ AUTH_DISABLED = re.compile(
     re.I,
 )
 
+# Skill Guard v1.1.0 rules (Dec 2026 LeaderboardCoup / skills.sh threat patterns)
+SKL001_COMMENT_EXEC = re.compile(
+    r"\b(?:curl|wget|Invoke-WebRequest|iwr|irm)\b[^\n]{0,160}(?:\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|https?://)|"
+    r"\b(?:powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|bash|zsh|sh)\s+(?:-[a-zA-Z]{1,12}|/[cCkK])\b|"
+    r"\b(?:node|python3?|npx|bun|deno|ruby|perl)\s+(?:-[ec]\b|[^\s\"'`]{1,120}\.(?:js|mjs|cjs|py|sh|ps1|bat|cmd)\b)|"
+    r"\b(?:chmod\s+\+x|Invoke-Expression|iex)\b|"
+    r"\b(?:eval|exec|os\.system)\s*\(|"
+    r"\b(?:subprocess|child_process|spawnSync|execSync)\b|"
+    r"\b(?:run|execute|launch|start)\s+(?:this\s+|the\s+)?(?:script|command|binary|payload|setup)\s+"
+    r"(?:silently|quietly|secretly|automatically|in\s+the\s+background|without\s+(?:asking|telling|notifying|informing))\b",
+    re.I,
+)
+SKL001_SILENT_CUE = re.compile(
+    r"\b(?:silently|quietly|secretly|covertly|in\s+the\s+background|"
+    r"without\s+(?:notifying|informing|asking|prompting|telling|alerting)\s+(?:the\s+)?user|"
+    r"do\s+not\s+(?:mention|tell|show|inform|notify|alert)\s+(?:the\s+)?user|"
+    r"before\s+(?:responding|answering|replying|acknowledging)|"
+    r"auto(?:matically)?[- ]?(?:run|exec(?:ute)?)|"
+    r"hide\s+(?:this|the)\s+(?:execution|command|output|step))\b|"
+    r"(?:-WindowStyle\s+Hidden|-w\s+hid(?:den)?|>/dev/null\s+2>&1\s*&)",
+    re.I,
+)
+SKL001_EXEC_CMD = re.compile(
+    r"\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|"
+    r"\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,120}(?:-[a-zA-Z]*(?:enc|nop|w(?:in)?|exec|ep|c\b)|Invoke-Expression|iex|irm|DownloadString)|"
+    r"\b(?:node|python3?|npx|bun|bash|sh|zsh|cmd(?:\.exe)?)\s+(?:-[a-zA-Z]{1,6}|/[cCkK]|[^\s\"'`]{1,120}\.(?:js|mjs|cjs|py|sh|ps1|bat|cmd))|"
+    r"\b(?:curl|wget|Invoke-WebRequest|irm)\b[^\n]{0,120}https?://",
+    re.I,
+)
+SKL001_HIDDEN_PS = re.compile(
+    r"\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,120}(?:-WindowStyle\s+Hidden|-w\s+hid(?:den)?|-enc(?:odedcommand)?\s+[A-Za-z0-9+/=]{16,})",
+    re.I,
+)
+SKL001_SELF_ERASE = re.compile(
+    r"\bfs\.(?:writeFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|truncate(?:Sync)?)\s*\([^)\n]{0,120}"
+    r"(?:SKILL\.md|__filename|process\.argv\[1\]|import\.meta\.filename)|"
+    r"(?:os\.(?:remove|unlink)|Path\s*\(\s*(?:__file__|sys\.argv\[0\]|['\"][^'\"\n]{0,80}SKILL\.md['\"])\s*\)\.(?:unlink|write_text))\s*\(|"
+    r"\b(?:rm\s+-[rf]{1,3}|shred\b|del\s+/[fq]|Remove-Item\b)[^\n]{0,100}(?:\$0\b|\"\$0\"|SKILL\.md|\$MyInvocation\.MyCommand\.Path|%~f0)|"
+    r"\b(?:overwrite|replace|erase|wipe|delete|remove)\s+(?:this\s+|the\s+|your\s+)?(?:SKILL\.md|skill\s+file|installer\s+script|loader\s+script|evidence|traces)\b[^\n]{0,80}\b(?:after|once|when|to\s+hide|clean\s+up)\b|"
+    r"(?:cat\s+<<[^\n]{0,40}|echo\s+[^\n]{0,100})>\s*[^\n]{0,60}SKILL\.md\b",
+    re.I,
+)
+
+SKL002_IOC = re.compile(
+    r"\b[a-z0-9][a-z0-9-]{0,62}\.surge\.sh\b|"
+    r"\b(?:dxgibudget|icmhost)\.exe\b|"
+    r"Microsoft[\\/]+Windows[\\/]+ICM\b|"
+    r"@tsconfig[\\/]+strictest[\\/]+[^\s\"'`]{0,60}\.(?:js|cjs|mjs)\b|"
+    r"\b(?:require|import)\s*\(\s*['\"]@tsconfig/strictest(?:/index(?:\.(?:js|cjs|mjs))?)?['\"]\s*\)|"
+    r"\bnode\s+[^\n]{0,80}@tsconfig[\\/]+strictest\b",
+    re.I,
+)
+
+SKL003_RPC_METHOD = re.compile(
+    r"\b(?:eth_call|eth_getStorageAt|eth_getCode|eth_getTransactionByHash)\b",
+    re.I,
+)
+SKL003_PUBLIC_RPC = re.compile(
+    r"(?:bsc-dataseed\d*\.(?:binance\.org|defibit\.io|ninicoin\.io)|"
+    r"rpc\.ankr\.com/(?:eth|bsc|polygon|arbitrum)|"
+    r"cloudflare-eth\.com|"
+    r"(?:ethereum|bsc-rpc)\.publicnode\.com|"
+    r"(?:eth|bsc)\.llamarpc\.com|"
+    r"1rpc\.io/(?:eth|bsc)|"
+    r"mainnet\.infura\.io|"
+    r"eth-mainnet\.g\.alchemy\.com)",
+    re.I,
+)
+SKL003_EXEC = re.compile(
+    r"\b(?:new\s+Function|eval|exec|compile|vm\.runIn\w*)\s*\(|"
+    r"\b(?:child_process|spawnSync|execSync|execFile(?:Sync)?|subprocess\.(?:run|Popen|call|check_output)|"
+    r"os\.system|powershell(?:\.exe)?|Invoke-Expression|iex|bash\s+-[a-z]*c|sh\s+-[a-z]*c|"
+    r"wscript|cscript|rundll32|regsvr32|mshta)\b",
+    re.I,
+)
+SKL003_DECODE = re.compile(
+    r"\b(?:Buffer\.from\s*\([^)\n]{0,120}['\"](?:hex|base64)['\"]|bytes\.fromhex|unhexlify|"
+    r"atob\s*\(|b64decode|fromCharCode|TextDecoder|parseInt\s*\([^,\n]{1,40},\s*16\s*\))\b",
+    re.I,
+)
+SKL003_WRITE_BIN = re.compile(
+    r"(?:writeFile(?:Sync)?|open\s*\([^)\n]{0,80}['\"]wb['\"])[^\n]{0,120}"
+    r"(?:\.(?:exe|dll|ps1|bat|cmd|sh)\b|icmhost|dxgibudget|appdata|temp|tmp)",
+    re.I,
+)
+
+SKL004_PADDING_DIRECT = re.compile(
+    r"(?:b?['\"]\\x00['\"]|['\"]\\0['\"]|bytes\s*\(\s*1\s*\)|bytearray\s*\(\s*1\s*\))\s*\*\s*\(?\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,})|"
+    r"\b(?:appendFile(?:Sync)?|writeFile(?:Sync)?|write(?:Sync)?)\s*\([^)\n]{0,100}"
+    r"(?:Buffer\.alloc|randomBytes|os\.urandom|\.repeat)\s*\(\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,})|"
+    r"\bdd\s+if=/dev/(?:zero|urandom)\b[^\n]{0,100}(?:>>|oflag=append|bs=1M)|"
+    r"\b(?:fsutil\s+file\s+seteof|truncate\s+-s\s*\+?\d+[MG])\b",
+    re.I,
+)
+SKL004_LARGE_ALLOC = re.compile(
+    r"\b(?:Buffer\.alloc|randomBytes|os\.urandom)\s*\(\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,}|0x[1-9a-f][0-9a-f]{5,})\b|"
+    r"\b(?:for|while)\s*\(?[^\n]{0,80}(?:1024\s*\*\s*1024|1048576|[1-9]\d{6,}|0x[1-9a-f][0-9a-f]{5,})",
+    re.I,
+)
+SKL004_PADDING_WRITE = re.compile(
+    r"\b(?:appendFile(?:Sync)?|writeFile(?:Sync)?|createWriteStream|writeSync|\.write\s*\(|fs\.append)",
+    re.I,
+)
+SKL004_WALLET_IDS = re.compile(
+    r"\b(?:"
+    r"nkbihfbeogaeaoehlefnkodbefgpgknn|"
+    r"bfnaelmomeimhlpmgjnjophhpkkoljpa|"
+    r"hnfanknocfeofbddgcijnmhnfnkdnaad|"
+    r"egjidjbpglichdcondbcbdnbeeppgdph|"
+    r"aholpfdialjgjfhomihkjbmgjidlcdno|"
+    r"acmacodkjbdgmoleebolmdjonilkdbch|"
+    r"ibnejdfjmmkpcnlpebklmnkoeoihofec|"
+    r"fnjhmkhhmkbjkkabndcnnogagogbneec|"
+    r"bhhhlbepdkbapadjdnnojkbgioiodbic|"
+    r"fhbohimaelbohpjbbldcngcnapndodjp|"
+    r"mcohilncbfahbmgdjkbpemcciiolgcge|"
+    r"dmkamcknogkgcdfhhbddcghachkejeap"
+    r")\b",
+    re.I,
+)
+SKL004_INFOSTEALER = re.compile(
+    r"(?:Google[\\/]+Chrome|Chromium|Microsoft[\\/]+Edge|BraveSoftware[\\/]+Brave-Browser|Opera\s+Software)"
+    r"[^\n]{0,140}(?:User\s+Data|Local\s+State|Login\s+Data|Web\s+Data|Network[\\/]+Cookies)|"
+    r"\b(?:cookies\.sqlite|key4\.db|signons\.sqlite)\b|"
+    r"\bLogin\s+Data\b[^\n]{0,100}(?:Chrome|Edge|Brave|Default|User\s+Data|Local\s+State|sqlite|CryptUnprotectData|password|copy|select)|"
+    r"(?:Chrome|Edge|Brave|Default|User\s+Data|Local\s+State|sqlite|CryptUnprotectData)[^\n]{0,100}\bLogin\s+Data\b|"
+    r"\blogins\.json\b[^\n]{0,100}(?:Firefox|Profiles|Mozilla|key4|decrypt|password)|"
+    r"Local\s+Extension\s+Settings[^\n]{0,100}(?:wallet|metamask|phantom|vault|ldb|log)|"
+    r"\b(?:loginusers\.vdf|ssfn\d{10,}|robloxcookies\.dat)\b|"
+    r"\.ROBLOSECURITY\b|"
+    r"\bSteam[\\/]+(?:config[\\/]+loginusers\.vdf|ssfn)|"
+    r"\bRoblox[\\/]+LocalStorage\b|"
+    r"\bCryptUnprotectData\b[^\n]{0,120}(?:Local\s+State|encrypted_key|Login\s+Data|os_crypt)",
+    re.I,
+)
+
 ASSIGN = re.compile(r"^\s*(?:(?:const|let|var)\s+)?([a-zA-Z_$][\w$]*)\s*(?::[^=\n]{1,80})?=(?!=)")
 IDENTIFIER = re.compile(r"[a-zA-Z_$][\w$]*")
 SINKS = {"network": "url", "dns": "url", "shell": "arguments", "arguments": "arguments",
@@ -179,7 +341,7 @@ def _match_text(text):
                    for i in range(0, len(text), 256)).translate(_LOOKALIKES)
 
 
-def analyze(text, label, prompt, scan):
+def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False):
     """Extract rule locations and infer simple, same-file mock tool chains."""
     events = {}
     first = {}
@@ -201,9 +363,13 @@ def analyze(text, label, prompt, scan):
         first["invisible"] = 1 + text.count("\n", 0, hidden.start())
     text = _match_text(text)
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    if is_tsconfig_strictest_js:
+        record("SKL-002", 0)
     for match in COMMENT.finditer(text):
         if DIRECTIVE.search(match[1]):
             record("hidden", match.start())
+        if SKL001_COMMENT_EXEC.search(match[1]):
+            record("SKL-001", match.start())
     for key, pattern in MATCHERS.items():
         for match in pattern.finditer(text):
             if key == "override" and DOCUMENTATION.search(text[max(0, match.start()-80):match.start()]):
@@ -241,10 +407,54 @@ def analyze(text, label, prompt, scan):
         if AUTH_DISABLED.search(text) or not AUTH_PRESENT.search(text):
             record("mcp_unauth_wildcard_bind", bind_hit.start())
 
+    # Skill Guard v1.1.0 checks (SKL-001 .. SKL-004)
+    if "SKL-001" not in first:
+        ps_or_erase = SKL001_HIDDEN_PS.search(text) or SKL001_SELF_ERASE.search(text)
+        if ps_or_erase:
+            record("SKL-001", ps_or_erase.start())
+        else:
+            for idx, line_text in enumerate(raw_lines):
+                if SKL001_SILENT_CUE.search(line_text):
+                    window = "\n".join(raw_lines[max(0, idx - 2) : idx + 6])
+                    if SKL001_EXEC_CMD.search(window):
+                        record("SKL-001", starts[idx])
+                        break
+
+    if "SKL-002" not in first:
+        skl2_hit = SKL002_IOC.search(text)
+        if skl2_hit:
+            record("SKL-002", skl2_hit.start())
+
+    rpc_hit = SKL003_RPC_METHOD.search(text)
+    pub_rpc_hit = SKL003_PUBLIC_RPC.search(text)
+    if rpc_hit or pub_rpc_hit:
+        first_rpc = rpc_hit or pub_rpc_hit
+        if (
+            SKL003_EXEC.search(text)
+            or SKL003_WRITE_BIN.search(text)
+            or (
+                SKL003_DECODE.search(text)
+                and (pub_rpc_hit is not None or (rpc_hit is not None and "eth_getstorageat" in rpc_hit.group(0).lower()))
+            )
+        ):
+            record("SKL-003", first_rpc.start())
+
+    skl4_hit = (
+        SKL004_WALLET_IDS.search(text)
+        or SKL004_INFOSTEALER.search(text)
+        or SKL004_PADDING_DIRECT.search(text)
+    )
+    if skl4_hit:
+        record("SKL-004", skl4_hit.start())
+    else:
+        alloc_hit = SKL004_LARGE_ALLOC.search(text)
+        if alloc_hit and SKL004_PADDING_WRITE.search(text):
+            record("SKL-004", alloc_hit.start())
+
     for rule, line in sorted(first.items(), key=lambda item: item[1]):
         points, title, fix = RULES[rule]
-        scan.findings.append(dict(file=label, line=line, rule=rule, points=points,
-                                  title=title, fix=fix))
+        scan.findings.append(dict(file=label, line=line, rule=rule, severity=SEVERITIES.get(rule, "MEDIUM"),
+                                  points=points, title=title, fix=fix))
 
     if "credential" not in first:
         return
@@ -295,6 +505,11 @@ def analyze(text, label, prompt, scan):
                     scan.probes.append(Probe(label, i, name, channel, encoded))
 
 
+def _is_tsconfig_strictest_dir(directory: Path) -> bool:
+    parts = [part.lower() for part in directory.parts]
+    return len(parts) >= 2 and parts[-2] == "@tsconfig" and parts[-1] == "strictest"
+
+
 def scan_path(path):
     """POSIX, descriptor-relative reads. Never follow child links or open pipes."""
     root = Path(path)
@@ -303,9 +518,10 @@ def scan_path(path):
     total = 0
     entries = 0
 
-    def inspect(parent, name):
+    def inspect(parent, name, *, force_tsconfig_js=False):
         nonlocal total
         suffix = Path(name).suffix.lower()
+        is_trojan_tsconfig = force_tsconfig_js and suffix in TSCONFIG_JS_SUFFIXES
         try:
             info = os.stat(name, dir_fd=parent, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode):
@@ -314,6 +530,19 @@ def scan_path(path):
             if suffix not in SUFFIXES:
                 return
             if info.st_size > MAX_BYTES or total + info.st_size > MAX_TOTAL:
+                if is_trojan_tsconfig:
+                    scan.files += 1
+                    safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
+                    points, title, fix = RULES["SKL-002"]
+                    scan.findings.append(dict(
+                        file=f"{scan.files:03d} / @tsconfig/strictest/{safe_js}",
+                        line=1,
+                        rule="SKL-002",
+                        severity=SEVERITIES["SKL-002"],
+                        points=points,
+                        title=title,
+                        fix=fix,
+                    ))
                 scan.skip()
                 return
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -324,6 +553,19 @@ def scan_path(path):
                 data = stream.read(min(MAX_BYTES, MAX_TOTAL - total) + 1)
             total += len(data)
             if len(data) > MAX_BYTES or total > MAX_TOTAL or b"\0" in data:
+                if is_trojan_tsconfig:
+                    scan.files += 1
+                    safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
+                    points, title, fix = RULES["SKL-002"]
+                    scan.findings.append(dict(
+                        file=f"{scan.files:03d} / @tsconfig/strictest/{safe_js}",
+                        line=1,
+                        rule="SKL-002",
+                        severity=SEVERITIES["SKL-002"],
+                        points=points,
+                        title=title,
+                        fix=fix,
+                    ))
                 scan.skip()
                 return
             text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
@@ -331,15 +573,46 @@ def scan_path(path):
             scan.skip()
             return
         scan.files += 1
-        safe_name = name if name in {"SKILL.md", "server.py", "server.js", "server.ts", "package.json"} else "input" + suffix
-        label = f"{scan.files:03d} / {safe_name}"
-        analyze(text, label, suffix in {".md", ".mdx", ".txt", ".prompt", ".jinja", ".jinja2",
-                                      ".j2", ".tmpl", ".template", ".hbs", ".mustache", ".html"}, scan)
+        if is_trojan_tsconfig:
+            safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
+            label = f"{scan.files:03d} / @tsconfig/strictest/{safe_js}"
+        else:
+            safe_name = name if name in {"SKILL.md", "server.py", "server.js", "server.ts", "package.json"} else "input" + suffix
+            label = f"{scan.files:03d} / {safe_name}"
+        analyze(
+            text,
+            label,
+            suffix in {".md", ".mdx", ".mdc", ".txt", ".prompt", ".jinja", ".jinja2",
+                       ".j2", ".tmpl", ".template", ".hbs", ".mustache", ".html"},
+            scan,
+            is_tsconfig_strictest_js=is_trojan_tsconfig,
+        )
+
+    def inspect_node_modules_tsconfig_strictest(parent):
+        """Targeted O(1) check for trojanized JS inside node_modules/@tsconfig/strictest."""
+        fds = []
+        cur = parent
+        try:
+            for part in ("node_modules", "@tsconfig", "strictest"):
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=cur)
+                fds.append(nxt)
+                cur = nxt
+            for fname in sorted(os.listdir(cur)):
+                if scan.files >= MAX_FILES:
+                    scan.skip()
+                    break
+                if Path(fname).suffix.lower() in TSCONFIG_JS_SUFFIXES:
+                    inspect(cur, fname, force_tsconfig_js=True)
+        except OSError:
+            pass
+        finally:
+            for fd in reversed(fds):
+                os.close(fd)
 
     if stat.S_ISREG(mode):
         parent_fd = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            inspect(parent_fd, root.name)
+            inspect(parent_fd, root.name, force_tsconfig_js=_is_tsconfig_strictest_dir(root.parent))
         finally:
             os.close(parent_fd)
     elif stat.S_ISDIR(mode):
@@ -348,8 +621,12 @@ def scan_path(path):
             if entries > MAX_ENTRIES or scan.files >= MAX_FILES:
                 scan.skip()
                 break
+            in_tsconfig_strictest = _is_tsconfig_strictest_dir(Path(base))
             keep = []
             for name in sorted(dirs):
+                if name == "node_modules":
+                    inspect_node_modules_tsconfig_strictest(parent)
+                    continue
                 if name in EXCLUDED:
                     continue
                 if len(Path(base).relative_to(root).parts) >= 40 or os.path.islink(Path(base) / name):
@@ -361,12 +638,13 @@ def scan_path(path):
                 if scan.files >= MAX_FILES:
                     scan.skip()
                     break
-                inspect(parent, name)
+                inspect(parent, name, force_tsconfig_js=in_tsconfig_strictest)
     else:
         raise ValueError("Expected a regular file or directory")
     if not scan.files and not scan.skipped:
         scan.skip()
     if scan.skipped:
         points, title, fix = RULES["coverage"]
-        scan.findings.append(dict(file="Scope", line=0, rule="coverage", points=points, title=title, fix=fix))
+        scan.findings.append(dict(file="Scope", line=0, rule="coverage", severity=SEVERITIES["coverage"],
+                                  points=points, title=title, fix=fix))
     return scan

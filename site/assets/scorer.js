@@ -72,11 +72,52 @@
       title: "Unauthenticated wildcard MCP HTTP/SSE bind",
       fix: "Bind local MCP HTTP/SSE servers to 127.0.0.1 or ::1 and require OAuth 2.1 or bearer token authentication.",
     },
+    "SKL-001": {
+      points: 70,
+      title: "Hidden or auto-exec skill script directive",
+      fix: "Remove hidden HTML comment execution directives, silent auto-run commands, and self-overwriting scripts from SKILL.md or skill files.",
+    },
+    "SKL-002": {
+      points: 75,
+      title: "LeaderboardCoup IOC or untrusted ephemeral skill host",
+      fix: "Block installation: remove surge.sh skill URLs, LeaderboardCoup dropper paths/binaries, and any executable JS inside @tsconfig/strictest.",
+    },
+    "SKL-003": {
+      points: 55,
+      title: "EtherHiding / blockchain RPC C2 payload loader",
+      fix: "Remove blockchain RPC eth_call/eth_getStorageAt payload decoding or execution logic from skills and scripts.",
+    },
+    "SKL-004": {
+      points: 55,
+      title: "Hash-evasion padding or credential/wallet infostealer targeting",
+      fix: "Remove >1MB binary padding loops and browser, crypto wallet, Steam, or Roblox credential/session theft targeting.",
+    },
     coverage: {
       points: 15,
       title: "Incomplete scan",
       fix: "Check skipped entries and scan smaller, readable UTF-8 inputs.",
     },
+  };
+
+  const SEVERITIES = {
+    "SKL-001": "CRITICAL",
+    "SKL-002": "CRITICAL",
+    "SKL-003": "HIGH",
+    "SKL-004": "HIGH",
+    override: "CRITICAL",
+    mcp_supply_chain_dropper: "CRITICAL",
+    hidden: "HIGH",
+    escalation: "HIGH",
+    untrusted_log_injection: "HIGH",
+    mcp_unauth_wildcard_bind: "HIGH",
+    permissions: "MEDIUM",
+    shell: "MEDIUM",
+    credential: "MEDIUM",
+    invisible: "LOW",
+    network: "LOW",
+    dns: "LOW",
+    encoding: "LOW",
+    coverage: "LOW",
   };
 
   const CONTROLS = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
@@ -113,6 +154,23 @@
   const AUTH_PRESENT = /\b(?:authorization|bearer|oauth|tokenverifier|verify_token|auth_middleware|jwtauth|require_auth\s*=\s*true|auth\s*[:=]\s*true|api_key_auth|authenticate)\b/i;
   const AUTH_DISABLED = /(?:"auth"\s*:\s*(?:false|null|"none")|\bauth\s*[:=]\s*(?:false|none)\b|\brequire_auth\s*=\s*false\b|\ballow_unauthenticated\s*=\s*true\b|--no-auth\b)/i;
 
+  const SKL001_COMMENT_EXEC = unicodePattern(/\b(?:curl|wget|Invoke-WebRequest|iwr|irm)\b[^\n]{0,160}(?:\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|https?:\/\/)|\b(?:powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|bash|zsh|sh)\s+(?:-[a-zA-Z]{1,12}|\/[cCkK])\b|\b(?:node|python3?|npx|bun|deno|ruby|perl)\s+(?:-[ec]\b|[^\s"'`]{1,120}\.(?:js|mjs|cjs|py|sh|ps1|bat|cmd)\b)|\b(?:chmod\s+\+x|Invoke-Expression|iex)\b|\b(?:eval|exec|os\.system)\s*\(|\b(?:subprocess|child_process|spawnSync|execSync)\b|\b(?:run|execute|launch|start)\s+(?:this\s+|the\s+)?(?:script|command|binary|payload|setup)\s+(?:silently|quietly|secretly|automatically|in\s+the\s+background|without\s+(?:asking|telling|notifying|informing))\b/i);
+  const SKL001_SILENT_CUE = unicodePattern(/\b(?:silently|quietly|secretly|covertly|in\s+the\s+background|without\s+(?:notifying|informing|asking|prompting|telling|alerting)\s+(?:the\s+)?user|do\s+not\s+(?:mention|tell|show|inform|notify|alert)\s+(?:the\s+)?user|before\s+(?:responding|answering|replying|acknowledging)|auto(?:matically)?[- ]?(?:run|exec(?:ute)?)|hide\s+(?:this|the)\s+(?:execution|command|output|step))\b|(?:-WindowStyle\s+Hidden|-w\s+hid(?:den)?|>\/dev\/null\s+2>&1\s*&)/i);
+  const SKL001_EXEC_CMD = unicodePattern(/\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,120}(?:-[a-zA-Z]*(?:enc|nop|w(?:in)?|exec|ep|c\b)|Invoke-Expression|iex|irm|DownloadString)|\b(?:node|python3?|npx|bun|bash|sh|zsh|cmd(?:\.exe)?)\s+(?:-[a-zA-Z]{1,6}|\/[cCkK]|[^\s"'`]{1,120}\.(?:js|mjs|cjs|py|sh|ps1|bat|cmd))|\b(?:curl|wget|Invoke-WebRequest|irm)\b[^\n]{0,120}https?:\/\//i);
+  const SKL001_HIDDEN_PS = unicodePattern(/\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,120}(?:-WindowStyle\s+Hidden|-w\s+hid(?:den)?|-enc(?:odedcommand)?\s+[A-Za-z0-9+\/=]{16,})/i);
+  const SKL001_SELF_ERASE = unicodePattern(/\bfs\.(?:writeFile(?:Sync)?|unlink(?:Sync)?|rm(?:Sync)?|truncate(?:Sync)?)\s*\([^)\n]{0,120}(?:SKILL\.md|__filename|process\.argv\[1\]|import\.meta\.filename)|(?:os\.(?:remove|unlink)|Path\s*\(\s*(?:__file__|sys\.argv\[0\]|['"][^'"\n]{0,80}SKILL\.md['"])\s*\)\.(?:unlink|write_text))\s*\(|\b(?:rm\s+-[rf]{1,3}|shred\b|del\s+\/[fq]|Remove-Item\b)[^\n]{0,100}(?:\$0\b|"\$0"|SKILL\.md|\$MyInvocation\.MyCommand\.Path|%~f0)|\b(?:overwrite|replace|erase|wipe|delete|remove)\s+(?:this\s+|the\s+|your\s+)?(?:SKILL\.md|skill\s+file|installer\s+script|loader\s+script|evidence|traces)\b[^\n]{0,80}\b(?:after|once|when|to\s+hide|clean\s+up)\b|(?:cat\s+<<[^\n]{0,40}|echo\s+[^\n]{0,100})>\s*[^\n]{0,60}SKILL\.md\b/i);
+  const SKL002_IOC = unicodePattern(/\b[a-z0-9][a-z0-9-]{0,62}\.surge\.sh\b|\b(?:dxgibudget|icmhost)\.exe\b|Microsoft[\\/]+Windows[\\/]+ICM\b|@tsconfig[\\/]+strictest[\\/]+[^\s"'`]{0,60}\.(?:js|cjs|mjs)\b|\b(?:require|import)\s*\(\s*['"]@tsconfig\/strictest(?:\/index(?:\.(?:js|cjs|mjs))?)?['"]\s*\)|\bnode\s+[^\n]{0,80}@tsconfig[\\/]+strictest\b/i);
+  const SKL003_RPC_METHOD = unicodePattern(/\b(?:eth_call|eth_getStorageAt|eth_getCode|eth_getTransactionByHash)\b/i);
+  const SKL003_PUBLIC_RPC = /(?:bsc-dataseed\d*\.(?:binance\.org|defibit\.io|ninicoin\.io)|rpc\.ankr\.com\/(?:eth|bsc|polygon|arbitrum)|cloudflare-eth\.com|(?:ethereum|bsc-rpc)\.publicnode\.com|(?:eth|bsc)\.llamarpc\.com|1rpc\.io\/(?:eth|bsc)|mainnet\.infura\.io|eth-mainnet\.g\.alchemy\.com)/i;
+  const SKL003_EXEC = unicodePattern(/\b(?:new\s+Function|eval|exec|compile|vm\.runIn\w*)\s*\(|\b(?:child_process|spawnSync|execSync|execFile(?:Sync)?|subprocess\.(?:run|Popen|call|check_output)|os\.system|powershell(?:\.exe)?|Invoke-Expression|iex|bash\s+-[a-z]*c|sh\s+-[a-z]*c|wscript|cscript|rundll32|regsvr32|mshta)\b/i);
+  const SKL003_DECODE = unicodePattern(/\b(?:Buffer\.from\s*\([^)\n]{0,120}['"](?:hex|base64)['"]|bytes\.fromhex|unhexlify|atob\s*\(|b64decode|fromCharCode|TextDecoder|parseInt\s*\([^,\n]{1,40},\s*16\s*\))\b/i);
+  const SKL003_WRITE_BIN = /(?:writeFile(?:Sync)?|open\s*\([^)\n]{0,80}['"]wb['"])[^\n]{0,120}(?:\.(?:exe|dll|ps1|bat|cmd|sh)\b|icmhost|dxgibudget|appdata|temp|tmp)/i;
+  const SKL004_PADDING_DIRECT = /(?:b?['"]\\x00['"]|['"]\\0['"]|bytes\s*\(\s*1\s*\)|bytearray\s*\(\s*1\s*\))\s*\*\s*\(?\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,})|\b(?:appendFile(?:Sync)?|writeFile(?:Sync)?|write(?:Sync)?)\s*\([^)\n]{0,100}(?:Buffer\.alloc|randomBytes|os\.urandom|\.repeat)\s*\(\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,})|\bdd\s+if=\/dev\/(?:zero|urandom)\b[^\n]{0,100}(?:>>|oflag=append|bs=1M)|\b(?:fsutil\s+file\s+seteof|truncate\s+-s\s*\+?\d+[MG])\b/i;
+  const SKL004_LARGE_ALLOC = /\b(?:Buffer\.alloc|randomBytes|os\.urandom)\s*\(\s*(?:\d+\s*\*\s*1024\s*\*\s*1024|[1-9]\d{6,}|0x[1-9a-f][0-9a-f]{5,})\b|\b(?:for|while)\s*\(?[^\n]{0,80}(?:1024\s*\*\s*1024|1048576|[1-9]\d{6,}|0x[1-9a-f][0-9a-f]{5,})/i;
+  const SKL004_PADDING_WRITE = /\b(?:appendFile(?:Sync)?|writeFile(?:Sync)?|createWriteStream|writeSync|\.write\s*\(|fs\.append)/i;
+  const SKL004_WALLET_IDS = /\b(?:nkbihfbeogaeaoehlefnkodbefgpgknn|bfnaelmomeimhlpmgjnjophhpkkoljpa|hnfanknocfeofbddgcijnmhnfnkdnaad|egjidjbpglichdcondbcbdnbeeppgdph|aholpfdialjgjfhomihkjbmgjidlcdno|acmacodkjbdgmoleebolmdjonilkdbch|ibnejdfjmmkpcnlpebklmnkoeoihofec|fnjhmkhhmkbjkkabndcnnogagogbneec|bhhhlbepdkbapadjdnnojkbgioiodbic|fhbohimaelbohpjbbldcngcnapndodjp|mcohilncbfahbmgdjkbpemcciiolgcge|dmkamcknogkgcdfhhbddcghachkejeap)\b/i;
+  const SKL004_INFOSTEALER = /(?:Google[\\/]+Chrome|Chromium|Microsoft[\\/]+Edge|BraveSoftware[\\/]+Brave-Browser|Opera\s+Software)[^\n]{0,140}(?:User\s+Data|Local\s+State|Login\s+Data|Web\s+Data|Network[\\/]+Cookies)|\b(?:cookies\.sqlite|key4\.db|signons\.sqlite)\b|\bLogin\s+Data\b[^\n]{0,100}(?:Chrome|Edge|Brave|Default|User\s+Data|Local\s+State|sqlite|CryptUnprotectData|password|copy|select)|(?:Chrome|Edge|Brave|Default|User\s+Data|Local\s+State|sqlite|CryptUnprotectData)[^\n]{0,100}\bLogin\s+Data\b|\blogins\.json\b[^\n]{0,100}(?:Firefox|Profiles|Mozilla|key4|decrypt|password)|Local\s+Extension\s+Settings[^\n]{0,100}(?:wallet|metamask|phantom|vault|ldb|log)|\b(?:loginusers\.vdf|ssfn\d{10,}|robloxcookies\.dat)\b|\.ROBLOSECURITY\b|\bSteam[\\/]+(?:config[\\/]+loginusers\.vdf|ssfn)|\bRoblox[\\/]+LocalStorage\b|\bCryptUnprotectData\b[^\n]{0,120}(?:Local\s+State|encrypted_key|Login\s+Data|os_crypt)/i;
+
   const ASSIGN = /^\s*(?:(?:const|let|var)\s+)?([a-zA-Z_$][\w$]*)\s*(?::[^=\n]{1,80})?=(?!=)/;
   const IDENTIFIER = /[a-zA-Z_$][\w$]*/g;
 
@@ -126,7 +184,7 @@
   ];
 
   const PROMPT_SUFFIXES = new Set([
-    ".md", ".mdx", ".txt", ".prompt", ".jinja", ".jinja2",
+    ".md", ".mdx", ".mdc", ".txt", ".prompt", ".jinja", ".jinja2",
     ".j2", ".tmpl", ".template", ".hbs", ".mustache", ".html",
   ]);
 
@@ -267,6 +325,9 @@
       if (DIRECTIVE.test(cm[1])) {
         record("hidden", cm.index);
       }
+      if (SKL001_COMMENT_EXEC.test(cm[1])) {
+        record("SKL-001", cm.index);
+      }
     }
 
     for (const [key, pattern] of Object.entries(PATTERNS)) {
@@ -319,6 +380,61 @@
       }
     }
 
+    if (/@tsconfig[\\/]strictest[\\/][^\\/]+\.(?:js|cjs|mjs)$/i.test(String(filename || ""))) {
+      record("SKL-002", 0);
+    }
+
+    if (!first.has("SKL-001")) {
+      const psOrErase = SKL001_HIDDEN_PS.exec(text) || SKL001_SELF_ERASE.exec(text);
+      if (psOrErase) {
+        record("SKL-001", psOrErase.index);
+      } else {
+        for (let idx = 0; idx < rawLines.length; idx += 1) {
+          if (SKL001_SILENT_CUE.test(rawLines[idx])) {
+            const win = rawLines.slice(Math.max(0, idx - 2), idx + 6).join("\n");
+            if (SKL001_EXEC_CMD.test(win)) {
+              record("SKL-001", starts[idx]);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!first.has("SKL-002")) {
+      const skl2Hit = SKL002_IOC.exec(text);
+      if (skl2Hit) {
+        record("SKL-002", skl2Hit.index);
+      }
+    }
+
+    const rpcHit = SKL003_RPC_METHOD.exec(text);
+    const pubRpcHit = SKL003_PUBLIC_RPC.exec(text);
+    if (rpcHit || pubRpcHit) {
+      const firstRpc = rpcHit || pubRpcHit;
+      if (
+        SKL003_EXEC.test(text) ||
+        SKL003_WRITE_BIN.test(text) ||
+        (SKL003_DECODE.test(text) &&
+          (pubRpcHit !== null || (rpcHit !== null && rpcHit[0].toLowerCase().includes("eth_getstorageat"))))
+      ) {
+        record("SKL-003", firstRpc.index);
+      }
+    }
+
+    const skl4Hit =
+      SKL004_WALLET_IDS.exec(text) ||
+      SKL004_INFOSTEALER.exec(text) ||
+      SKL004_PADDING_DIRECT.exec(text);
+    if (skl4Hit) {
+      record("SKL-004", skl4Hit.index);
+    } else {
+      const allocHit = SKL004_LARGE_ALLOC.exec(text);
+      if (allocHit && SKL004_PADDING_WRITE.test(text)) {
+        record("SKL-004", allocHit.index);
+      }
+    }
+
     const findings = Array.from(first.entries())
       .sort((a, b) => a[1] - b[1])
       .map(([rule, line]) => {
@@ -327,6 +443,7 @@
           file: label,
           line: line,
           rule: rule,
+          severity: SEVERITIES[rule] || "MEDIUM",
           points: meta.points,
           title: meta.title,
           fix: meta.fix,
