@@ -16,12 +16,14 @@ the trusted project root, with a writable directory for temporary fake homes.
 
 ## Quickstart (`pip` / `uvx`)
 
-Install the CLI, **Skill Guard (`v1.1.0`)**, and local stdio MCP server from PyPI:
+Install the CLI, **Skill Guard (`v1.2.0`)**, and local stdio MCP server from PyPI:
 
 ```sh
 pip install canarycell
 canarycell --help
 canarycell scan-skills
+canarycell audit . --format sarif > canarycell.sarif
+canarycell audit . --format markdown
 ```
 
 Or run directly with `uvx`:
@@ -42,25 +44,29 @@ python3 -m canarycell.cli demo -o demo-scorecard.html
 python3 -m pytest -q
 ```
 
-## Skill Guard (`v1.1.0`)
+## Skill Guard & Threat Rules (`v1.2.0`)
 
-`canarycell scan-skills [paths...]` runs a read-only offline scan across local AI agent skill directories (`.agents`, `.claude`, `.cursor`, `.codex`, `./skills`, plus trojanized `node_modules/@tsconfig/strictest/*.js`). Exits `0` when clean and `2` when `CRITICAL` or `HIGH` findings exist (`--json` supported).
+`canarycell scan-skills [paths...]` runs a read-only offline scan across local AI agent skill directories (`.agents`, `.claude`, `.cursor`, `.codex`, `./skills`), MCP configs (`.mcp.json`, `mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`), GitHub Actions workflows (`.github/workflows/*.yml`), and trojanized `node_modules/@tsconfig/strictest/*.js`. Exits `0` when clean and `2` when `CRITICAL` or `HIGH` findings exist (`--format text|json|sarif|markdown` and `--sarif-file` supported).
 
 | Rule | Severity | What it detects |
 | --- | --- | --- |
+| `MCP-SLOP-001` | `CRITICAL` / `HIGH` | Phantom / slopsquatted MCP npm packages via `npx` (`@modelcontextprotocol/server-fetch`, `server-git`, `server-sqlite` — official servers are Python `uvx mcp-server-*` per `modelcontextprotocol/servers#6018`) and unpinned `npx -y <pkg>` / `uvx <pkg>` auto-installs in `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `mcp.json`, `claude_desktop_config.json`. |
+| `SKL-005` | `CRITICAL` | Expanded `9,105`-skill wave IOCs: `-kit` remote repo/script fetchers, `scripts/*.mjs` / `postinstall` auto-execution hooks in skill directories, and obfuscated base64/hex `eval`/`Function`/`child_process` payload loaders. |
+| `CI-AGENT-001` | `HIGH` / `CRITICAL` | Agent CI self-modification bypass in `.github/workflows/*.yml`: `pull_request` / `pull_request_target` workflows checking out untrusted PR head code and executing security/hardening/policy scripts from that same PR checkout (`anthropics/claude-code#119164`). |
 | `SKL-001` | `CRITICAL` | Hidden HTML comment exec directives (`<!-- ... -->`), silent `curl\|sh`/`powershell`/`node`/`python` auto-run directives, and self-overwriting/evidence-erasing scripts in `SKILL.md` or skills. |
 | `SKL-002` | `CRITICAL` | `LeaderboardCoup` IOCs & untrusted ephemeral skill hosts (`*.surge.sh` URLs in skills, `dxgibudget.exe`, `icmhost.exe`, `Microsoft\Windows\ICM` dropper paths, or executable JS inside `node_modules/@tsconfig/strictest/`). |
 | `SKL-003` | `HIGH` | EtherHiding / blockchain RPC C2 patterns (`eth_call` / `eth_getStorageAt` / public ETH or BSC RPC endpoints paired with payload decoding/execution). |
 | `SKL-004` | `HIGH` | Hash-evasion binary padding (`>1MB` null/junk append loops) and infostealer targeting (Chrome/Firefox `Login Data` / `cookies.sqlite`, browser crypto wallet extension IDs, Steam/Roblox session theft). |
 
-## GitHub Action
+## GitHub Action (SARIF 2.1.0 + PR Summary)
 
-Install from [GitHub Marketplace](https://github.com/marketplace/actions/canarycell-skill-mcp-security-gate) to run CanaryCell automatically on pull requests touching `SKILL.md` files, prompt templates, or MCP servers:
+Install from [GitHub Marketplace](https://github.com/marketplace/actions/canarycell-skill-mcp-security-gate) to run CanaryCell automatically on pull requests touching `SKILL.md` files, MCP configs, CI workflows, or MCP servers:
 
 ```yaml
 on: pull_request
 permissions:
   contents: read
+  security-events: write
 jobs:
   canarycell:
     runs-on: ubuntu-latest
@@ -68,8 +74,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: redpeak-software/canarycell-action@v1
         with:
-          paths: skills
+          paths: .
           fail-on: block
+          sarif-file: canarycell.sarif
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: canarycell.sarif
 ```
 
 Open the generated HTML locally. Switch examples with the case controls and

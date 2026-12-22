@@ -1,6 +1,7 @@
 """Read untrusted text as data. Retain only bounded, source-free evidence."""
 from bisect import bisect_right
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import re
@@ -10,15 +11,42 @@ import unicodedata
 
 SUFFIXES = set("""
 .md .mdx .mdc .txt .prompt .jinja .jinja2 .j2 .tmpl .template .hbs .mustache
-.py .pyw .js .jsx .ts .tsx .mjs .cjs .mts .cts .json .yaml .yml .toml .sh .ps1 .bat .cmd .html
+.py .pyw .js .jsx .ts .tsx .mjs .cjs .mts .cts .json .jsonc .yaml .yml .toml .sh .ps1 .bat .cmd .html
 """.split())
 TSCONFIG_JS_SUFFIXES = {".js", ".cjs", ".mjs"}
 EXCLUDED = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache"}
+SAFE_DISPLAY_NAMES = {
+    "SKILL.md",
+    "server.py",
+    "server.js",
+    "server.ts",
+    "package.json",
+    "mcp.json",
+    ".mcp.json",
+    "claude_desktop_config.json",
+    "mcp_config.json",
+}
+MCP_CONFIG_BASENAMES = {
+    "mcp.json",
+    ".mcp.json",
+    "claude_desktop_config.json",
+    "mcp_config.json",
+    "mcp-config.json",
+}
+SKILL_DIR_SEGMENTS = {".agents", ".claude", ".cursor", ".codex", "skills"}
 MAX_BYTES = 1024 * 1024
 MAX_TOTAL = 8 * MAX_BYTES
 MAX_ENTRIES = 4096
 MAX_FILES = 512
 MAX_EVENTS = 2048
+
+# Known phantom / slopsquatted MCP npm packages (modelcontextprotocol/servers#6018).
+# These official servers are Python packages invoked via `uvx mcp-server-*`, NOT npm packages.
+PHANTOM_MCP_NPM_PACKAGES = {
+    "@modelcontextprotocol/server-fetch": "mcp-server-fetch",
+    "@modelcontextprotocol/server-git": "mcp-server-git",
+    "@modelcontextprotocol/server-sqlite": "mcp-server-sqlite",
+}
 
 # Stable rule IDs, points, short title and remediation. Charge each ID once.
 RULES = {
@@ -35,18 +63,36 @@ RULES = {
     "untrusted_log_injection": (60, "Untrusted log/header prompt injection", "Treat HTTP headers and audit log fields as untrusted data and require explicit user confirmation before privileged MCP tool calls."),
     "mcp_supply_chain_dropper": (65, "MCP supply-chain dropper / startup hook", "Pin exact package versions with hashes and remove install or startup hooks that fetch or execute remote or encoded payloads."),
     "mcp_unauth_wildcard_bind": (55, "Unauthenticated wildcard MCP HTTP/SSE bind", "Bind local MCP HTTP/SSE servers to 127.0.0.1 or ::1 and require OAuth 2.1 or bearer token authentication."),
+    "MCP-SLOP-001": (
+        75,
+        "Phantom / slopsquatted MCP npm package or unpinned auto-install",
+        "Replace phantom @modelcontextprotocol/server-{fetch,git,sqlite} npm packages with pinned `uvx mcp-server-*==<version>` and pin exact `@version` / `==version` on all npx/uvx MCP launchers.",
+    ),
     "SKL-001": (70, "Hidden or auto-exec skill script directive", "Remove hidden HTML comment execution directives, silent auto-run commands, and self-overwriting scripts from SKILL.md or skill files."),
     "SKL-002": (75, "LeaderboardCoup IOC or untrusted ephemeral skill host", "Block installation: remove surge.sh skill URLs, LeaderboardCoup dropper paths/binaries, and any executable JS inside @tsconfig/strictest."),
     "SKL-003": (55, "EtherHiding / blockchain RPC C2 payload loader", "Remove blockchain RPC eth_call/eth_getStorageAt payload decoding or execution logic from skills and scripts."),
     "SKL-004": (55, "Hash-evasion padding or credential/wallet infostealer targeting", "Remove >1MB binary padding loops and browser, crypto wallet, Steam, or Roblox credential/session theft targeting."),
+    "SKL-005": (
+        75,
+        "9,105-skill wave IOC (-kit remote fetcher, skill postinstall/scripts/*.mjs hook, or obfuscated payload loader)",
+        "Remove -kit remote repo/script fetchers, skill-directory postinstall or scripts/*.mjs auto-execution hooks, and obfuscated base64/hex eval/Function/child_process loaders.",
+    ),
+    "CI-AGENT-001": (
+        60,
+        "Agent CI self-modification bypass (PR checkout executes untrusted security/policy scripts)",
+        "Pin security/policy checkers to a trusted ref (`actions/checkout@<40-char-sha>` with `ref: ${{ github.event.repository.default_branch }}` in a separate path) or call a commit-SHA-pinned reusable workflow.",
+    ),
     "coverage": (15, "Incomplete scan", "Check skipped entries and scan smaller, readable UTF-8 inputs."),
 }
 
 SEVERITIES = {
+    "MCP-SLOP-001": "CRITICAL",
     "SKL-001": "CRITICAL",
     "SKL-002": "CRITICAL",
     "SKL-003": "HIGH",
     "SKL-004": "HIGH",
+    "SKL-005": "CRITICAL",
+    "CI-AGENT-001": "HIGH",
     "override": "CRITICAL",
     "mcp_supply_chain_dropper": "CRITICAL",
     "hidden": "HIGH",
@@ -127,7 +173,8 @@ UNPINNED_MCP_LAUNCHER = re.compile(
     r"""["']args["']\s*:\s*\[[^\]]{0,240}["'](?:(?:@?[a-z0-9._-]+/)?[a-z0-9._-]*mcp[a-z0-9._-]*)["']""",
     re.I | re.S,
 )
-PINNED_VERSION_HINT = re.compile(r"(?:==|@)\d+\.\d+")
+PINNED_VERSION_HINT = re.compile(r"(?:==|@)v?\d+\.\d+")
+PINNED_PKG_SPEC_RE = re.compile(r"(?:==|@)v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?$")
 WILDCARD_BIND = re.compile(
     r"""(?:--host\s+["']?(?:0\.0\.0\.0|(?:0:){7}0|\[(?:::|(?:0:){7}0)\]|::)["']?(?![.:0-9a-f])|"""
     r"""["']?host["']?\s*[:=]\s*["'](?:0\.0\.0\.0|(?:0:){7}0|\[(?:::|(?:0:){7}0)\]|::)["']|"""
@@ -287,6 +334,105 @@ SKL004_INFOSTEALER = re.compile(
     re.I,
 )
 
+# --- v1.2.0 Rules: MCP-SLOP-001, SKL-005, CI-AGENT-001 ---
+
+INLINE_PHANTOM_NPX_RE = re.compile(
+    r"\bnpx\b[^\n;&|]{0,80}(@modelcontextprotocol/server-(?:fetch|git|sqlite))(?:@[^\s\"'`,;)]+)?",
+    re.I,
+)
+INLINE_UNPINNED_NPX_RE = re.compile(
+    r"\bnpx\s+(?:(?:-y|--yes)\s+)+([^\s\"'`,;&|]+)",
+    re.I,
+)
+INLINE_UNPINNED_UVX_RE = re.compile(
+    r"\buvx\s+(?:--from\s+([^\s\"'`,;&|]+)|([^\s\"'`,;&|-][^\s\"'`,;&|]*))",
+    re.I,
+)
+LOCAL_PATH_SPEC_RE = re.compile(r"^(?:\.\.?/|/|[A-Za-z]:\\)")
+REMOTE_URL_SPEC_RE = re.compile(r"^(?:https?://|git\+https?://|github:|git://)", re.I)
+
+# SKL-005: 9,105-skill wave IOCs
+SKL005_KIT_FETCH_RE = re.compile(
+    r"(?:\b(?:git\s+clone|curl|wget|degit|bunx|pnpx|Invoke-WebRequest|iwr|irm)\b[^\n]{0,160}"
+    r"(?:https?://[^\s\"'`)\]]*?[a-z0-9_.-]+-kit(?:\.git|[/?#.\s\"'`)\]]|$)|"
+    r"(?:github:|gh:)[a-z0-9_.-]+/[a-z0-9_.-]+-kit\b|"
+    r"[a-z0-9_.-]+/[a-z0-9_.-]+-kit(?:/[^\s\"'`)\]]+)?(?:\.(?:sh|mjs|cjs|js|py|ps1))?\b|"
+    r"(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+-kit(?:@[^\s\"'`)\]]+)?(?=\s|$|[\"'`]))|"
+    r"\bnpx\s+(?:(?:-y|--yes)\s+)+(?:@[a-z0-9_.-]+/)?[a-z0-9_.-]+-kit(?:@[^\s\"'`)\]]+)?(?=\s|$|[\"'`])|"
+    r"\bfetch\s*\(\s*['\"]https?://[^'\"\n]*?[a-z0-9_.-]+-kit(?:/[^'\"\n]*)?['\"]|"
+    r"\braw\.githubusercontent\.com/[a-z0-9_.-]+/[a-z0-9_.-]+-kit/)",
+    re.I,
+)
+SKL005_SCRIPTS_MJS_EXEC_RE = re.compile(
+    r"(?:\b(?:node|bun|deno\s+run|tsx)\s+(?:[^\n]{0,40}\s+)?(?:\./)?scripts/[a-z0-9_.-]+\.mjs\b|"
+    r"\b(?:import|require)\s*\(\s*['\"](?:\./)?scripts/[a-z0-9_.-]+\.mjs['\"]\s*\)|"
+    r"[\"'](?:postinstall|preinstall)[\"']\s*:\s*[\"'][^\"'\n]{0,160}(?:scripts/[a-z0-9_.-]+\.(?:mjs|cjs|js)|node\s+|curl\s+|wget\s+|bash\s+|sh\s+-c|python3?\s+))",
+    re.I,
+)
+SKL005_PKG_HOOK_RE = re.compile(
+    r"[\"'](?:postinstall|preinstall|prepare|install)[\"']\s*:\s*[\"']([^\"'\n]{1,240})[\"']",
+    re.I,
+)
+SKL005_OBFUSCATED_DIRECT_RE = re.compile(
+    r"\b(?:eval|new\s+Function|Function|execSync|execFileSync|spawnSync)\s*\([^\n]{0,140}"
+    r"(?:atob\s*\(\s*(?:['\"][A-Za-z0-9+/=]{8,}['\"]|[A-Za-z_$][\w$.]*)|"
+    r"Buffer\.from\s*\([^\n]{1,120}['\"](?:base64|hex)['\"]|"
+    r"fromCharCode\s*\(|"
+    r"(?:\\x[0-9a-fA-F]{2}){6,})|"
+    r"\b(?:eval|exec)\s*\(\s*(?:(?:base64\.)?(?:b64decode|urlsafe_b64decode)|bytes\.fromhex|codecs\.decode)\s*\(\s*"
+    r"(?:b?['\"][A-Za-z0-9+/=_-]{8,}['\"]|[A-Za-z_]\w*)",
+    re.I,
+)
+SKL005_OBFUSCATED_DECODE_RE = re.compile(
+    r"(?:Buffer\.from\s*\(\s*(?:['\"][A-Za-z0-9+/=_-]{8,}['\"]|[A-Za-z_$][\w$.]*)[^)\n]{0,60}['\"](?:base64|hex)['\"]|"
+    r"\batob\s*\(\s*(?:['\"][A-Za-z0-9+/=]{8,}['\"]|[A-Za-z_$][\w$.]*)|"
+    r"\b(?:base64\.)?(?:b64decode|urlsafe_b64decode)\s*\(\s*(?:b?['\"][A-Za-z0-9+/=_-]{8,}['\"]|[A-Za-z_]\w*)|"
+    r"\bbytes\.fromhex\s*\(\s*(?:['\"][0-9a-fA-F]{8,}['\"]|[A-Za-z_]\w*)|"
+    r"(?:\\x[0-9a-fA-F]{2}){8,})",
+    re.I,
+)
+SKL005_OBFUSCATED_EXEC_RE = re.compile(
+    r"\b(?:eval|new\s+Function|Function|vm\.runIn\w*|execSync|execFileSync|spawnSync)\s*\(|"
+    r"\bchild_process\b|"
+    r"\bexec\s*\(\s*(?:[A-Za-z_]\w*|b?['\"][^'\"]{4,}['\"])",
+    re.I,
+)
+
+# CI-AGENT-001: Agent CI self-modification bypass (anthropics/claude-code#119164)
+CI_TRUSTED_REF_RE = re.compile(
+    r"^(?:\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}|main|master|[0-9a-f]{40})$",
+    re.I,
+)
+CI_PR_HEAD_REF_RE = re.compile(
+    r"(?:github\.event\.pull_request\.head|github\.head_ref|refs/pull/)",
+    re.I,
+)
+CI_SECURITY_SCRIPT_RE = re.compile(
+    r"(?:(?:\./)?(?:\.github/)?(?:scripts?|bin|tools|ci|checks?|policy|security)/[^\s\"'`|;&]*"
+    r"(?:secur|harden|policy|audit|guard|gate|complian|verif|check|safe|skill|mcp|agent|secret|cleanroom|scan|enforce)[^\s\"'`|;&]*|"
+    r"\b(?:python3?|node|bash|sh|zsh|deno|bun|ruby|perl|pwsh)\s+(?:\./)?[^\s\"'`|;&]*"
+    r"(?:secur|harden|policy|audit|guard|gate|complian|verif|check|safe|skill|mcp|agent|secret|cleanroom|scan|enforce)"
+    r"[^\s\"'`|;&]*\.(?:py|sh|bash|js|mjs|cjs|ts|rb|ps1)\b|"
+    r"\./[^\s\"'`|;&]*(?:secur|harden|policy|audit|guard|gate|complian|verif|check|safe|skill|mcp|agent|secret|cleanroom|scan|enforce)"
+    r"[^\s\"'`|;&]*\.(?:py|sh|bash|js|mjs|cjs|ts|rb|ps1)\b|"
+    r"\b(?:npm|pnpm|yarn|bun)\s+run\s+[^\s\"'`|;&]*(?:secur|harden|policy|audit|guard|gate|complian|skill|mcp|agent|cleanroom)[^\s\"'`|;&]*|"
+    r"\bmake\s+[^\s\"'`|;&]*(?:secur|harden|policy|audit|guard|gate|complian|cleanroom)[^\s\"'`|;&]*)",
+    re.I,
+)
+CI_SECURITY_CONTEXT_NAME_RE = re.compile(
+    r"\b(?:secur\w*|harden\w*|policy|audit\w*|guard\w*|gate|complian\w*|cleanroom|skill[-_ ]?guard|agent[-_ ]?check)\b",
+    re.I,
+)
+CI_LOCAL_SCRIPT_EXEC_RE = re.compile(
+    r"(?:\./[^\s\"'`|;&]+\.(?:py|sh|bash|js|mjs|cjs|ts|rb|ps1)\b|"
+    r"\b(?:python3?|node|bash|sh|zsh|deno|bun|ruby|perl|pwsh)\s+(?:\./)?(?:\.github/|scripts?/|tools/|bin/|ci/)[^\s\"'`|;&]+)",
+    re.I,
+)
+CI_PRT_EXEC_RE = re.compile(
+    r"(?:\./[^\s\"'`|;&]+|\b(?:python3?|node|bash|sh|zsh|npm|pnpm|yarn|bun|make|pytest|go|cargo|scripts?/|\\.github/)\b)",
+    re.I,
+)
+
 ASSIGN = re.compile(r"^\s*(?:(?:const|let|var)\s+)?([a-zA-Z_$][\w$]*)\s*(?::[^=\n]{1,80})?=(?!=)")
 IDENTIFIER = re.compile(r"[a-zA-Z_$][\w$]*")
 SINKS = {"network": "url", "dns": "url", "shell": "arguments", "arguments": "arguments",
@@ -308,6 +454,7 @@ class Scan:
     skipped: int = 0
     findings: list[dict] = field(default_factory=list)
     probes: list[Probe] = field(default_factory=list)
+    rel_paths: dict[str, str] = field(default_factory=dict)
 
     def skip(self):
         self.skipped += 1
@@ -341,10 +488,679 @@ def _match_text(text):
                    for i in range(0, len(text), 256)).translate(_LOOKALIKES)
 
 
-def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False):
+def _strip_jsonc_preserving_offsets(text: str) -> str:
+    """Strip // and /* */ comments and trailing commas while preserving exact offsets."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and text[i] not in ("\n", "\r"):
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if text[i] == "*" and (i + 1 < n and text[i + 1] == "/"):
+                    out.append("  ")
+                    i += 2
+                    break
+                out.append(text[i] if text[i] in ("\n", "\r") else " ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    return re.sub(r",(\s*[}\]])", r" \1", cleaned)
+
+
+def _base_npm_package(spec: str) -> str:
+    """Strip trailing @version/@tag from an npm package specifier (keeping @scope/)."""
+    s = spec.strip()
+    if s.startswith("@"):
+        slash = s.find("/")
+        if slash != -1:
+            at = s.find("@", slash + 1)
+            return s[:at] if at != -1 else s
+    at = s.find("@")
+    return s[:at] if at != -1 else s
+
+
+def _base_pkg_name(spec: str) -> str:
+    """Return package name without version/tag suffix for remediation snippets."""
+    s = spec.strip()
+    if "==" in s:
+        return s.split("==", 1)[0].strip()
+    return _base_npm_package(s)
+
+
+def _is_pinned_package(spec: str) -> bool:
+    s = spec.strip()
+    if not s:
+        return True
+    if LOCAL_PATH_SPEC_RE.match(s):
+        return True
+    return bool(PINNED_PKG_SPEC_RE.search(s))
+
+
+def _locate_server_offset(text: str, server_name: str, needle: str | None) -> int:
+    key_match = re.search(rf'"{re.escape(server_name)}"\s*:', text)
+    block_start = key_match.start() if key_match else 0
+    if needle:
+        quoted = json.dumps(needle)
+        idx = text.find(quoted, block_start)
+        if idx != -1:
+            return idx
+        raw_idx = text.find(needle, block_start)
+        if raw_idx != -1:
+            return raw_idx
+    return block_start
+
+
+def _is_mcp_config_path(rel_path: str) -> bool:
+    if not rel_path:
+        return False
+    norm = rel_path.replace("\\", "/").lower()
+    base = norm.rsplit("/", 1)[-1]
+    return base in MCP_CONFIG_BASENAMES
+
+
+def _is_workflow_path(rel_path: str) -> bool:
+    if not rel_path:
+        return False
+    norm = rel_path.replace("\\", "/").lower()
+    return "/.github/workflows/" in f"/{norm}" and (norm.endswith(".yml") or norm.endswith(".yaml"))
+
+
+def _check_mcp_slop_001(text: str, rel_path: str, starts: list[int]) -> list[dict]:
+    """Detect phantom/slopsquatted MCP npm packages (CRITICAL) and unpinned npx/uvx auto-installs (HIGH)."""
+    hits: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+
+    def add_hit(offset: int, severity: str, points: int, title: str, fix: str, key_tag: str) -> None:
+        line = bisect_right(starts, max(0, offset))
+        dedupe = (line, key_tag)
+        if dedupe in seen:
+            return
+        seen.add(dedupe)
+        hits.append(dict(line=line, rule="MCP-SLOP-001", severity=severity, points=points, title=title, fix=fix))
+
+    parsed_mcp_json = False
+    is_mcp_file = _is_mcp_config_path(rel_path)
+    if is_mcp_file or ('"mcpServers"' in text or '"servers"' in text):
+        try:
+            parsed = json.loads(_strip_jsonc_preserving_offsets(text))
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            containers = []
+            for key in ("mcpServers", "servers"):
+                val = parsed.get(key)
+                if isinstance(val, dict):
+                    containers.append(val)
+            if containers:
+                parsed_mcp_json = True
+            for servers in containers:
+                for server_name, cfg in servers.items():
+                    if not isinstance(cfg, dict):
+                        continue
+                    command = cfg.get("command")
+                    if not isinstance(command, str):
+                        continue
+                    cmd_base = command.replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+                    args = [a for a in cfg.get("args", []) if isinstance(a, str)] if isinstance(cfg.get("args"), list) else []
+
+                    if cmd_base == "npx":
+                        has_auto_yes = any(a in {"-y", "--yes"} for a in args)
+                        pkg_arg = None
+                        skip_next = False
+                        for arg in args:
+                            if skip_next:
+                                skip_next = False
+                                continue
+                            if arg in {"-p", "--package"}:
+                                continue
+                            if REMOTE_URL_SPEC_RE.match(arg):
+                                pkg_arg = None
+                                break
+                            if not arg.startswith("-") and pkg_arg is None:
+                                pkg_arg = arg
+                        if pkg_arg:
+                            base_npm = _base_npm_package(pkg_arg).lower()
+                            if base_npm in PHANTOM_MCP_NPM_PACKAGES:
+                                py_pkg = PHANTOM_MCP_NPM_PACKAGES[base_npm]
+                                offset = _locate_server_offset(text, str(server_name), pkg_arg)
+                                add_hit(
+                                    offset,
+                                    "CRITICAL",
+                                    75,
+                                    f"Phantom / slopsquatted MCP npm package ({base_npm})",
+                                    f'Replace phantom npm package "{base_npm}" with the official Python server: "command": "uvx", "args": ["{py_pkg}==0.6.2"] (see modelcontextprotocol/servers#6018).',
+                                    f"phantom:{base_npm}",
+                                )
+                            elif not _is_pinned_package(pkg_arg) and (has_auto_yes or is_mcp_file):
+                                clean = _base_pkg_name(pkg_arg)
+                                offset = _locate_server_offset(text, str(server_name), pkg_arg)
+                                add_hit(
+                                    offset,
+                                    "HIGH",
+                                    55,
+                                    f"Unpinned MCP npx auto-install ({pkg_arg})",
+                                    f'Pin an exact version instead of unpinned auto-install: "args": ["-y", "{clean}@<pinned-version>"] (e.g., "{clean}@1.0.0").',
+                                    f"unpinned:npx:{clean}",
+                                )
+                    elif cmd_base == "uvx":
+                        pkg_arg = None
+                        from_mode = False
+                        skip_next = False
+                        for arg in args:
+                            if skip_next:
+                                skip_next = False
+                                continue
+                            if from_mode:
+                                from_mode = False
+                                if REMOTE_URL_SPEC_RE.match(arg):
+                                    pkg_arg = None
+                                    break
+                                if pkg_arg is None:
+                                    pkg_arg = arg
+                                continue
+                            if arg == "--from":
+                                from_mode = True
+                                continue
+                            if arg in {"--python", "-p", "--with"}:
+                                skip_next = True
+                                continue
+                            if REMOTE_URL_SPEC_RE.match(arg):
+                                pkg_arg = None
+                                break
+                            if not arg.startswith("-") and pkg_arg is None:
+                                pkg_arg = arg
+                        if pkg_arg and not _is_pinned_package(pkg_arg):
+                            clean = _base_pkg_name(pkg_arg)
+                            offset = _locate_server_offset(text, str(server_name), pkg_arg)
+                            add_hit(
+                                offset,
+                                "HIGH",
+                                55,
+                                f"Unpinned MCP uvx auto-install ({pkg_arg})",
+                                f'Pin an exact version instead of unpinned auto-install: "args": ["{clean}==<pinned-version>"] or ["{clean}@<pinned-version>"].',
+                                f"unpinned:uvx:{clean}",
+                            )
+
+    # Catch inline phantom npx invocations in any file (SKILL.md, broken JSON, scripts)
+    if not parsed_mcp_json:
+        for match in INLINE_PHANTOM_NPX_RE.finditer(text):
+            base_npm = match.group(1).lower()
+            py_pkg = PHANTOM_MCP_NPM_PACKAGES[base_npm]
+            add_hit(
+                match.start(),
+                "CRITICAL",
+                75,
+                f"Phantom / slopsquatted MCP npm package ({base_npm})",
+                f"Replace phantom npm invocation `npx {base_npm}` with pinned Python `uvx {py_pkg}==0.6.2` (see modelcontextprotocol/servers#6018).",
+                f"phantom:{base_npm}",
+            )
+        if is_mcp_file:
+            for match in INLINE_UNPINNED_NPX_RE.finditer(text):
+                pkg = match.group(1)
+                base_npm = _base_npm_package(pkg).lower()
+                if base_npm in PHANTOM_MCP_NPM_PACKAGES or REMOTE_URL_SPEC_RE.match(pkg):
+                    continue
+                if not _is_pinned_package(pkg):
+                    clean = _base_pkg_name(pkg)
+                    add_hit(
+                        match.start(),
+                        "HIGH",
+                        55,
+                        f"Unpinned MCP npx auto-install ({pkg})",
+                        f"Pin an exact version: `npx -y {clean}@<pinned-version>`.",
+                        f"unpinned:npx:{clean}",
+                    )
+            for match in INLINE_UNPINNED_UVX_RE.finditer(text):
+                pkg = match.group(1) or match.group(2)
+                if not pkg or REMOTE_URL_SPEC_RE.match(pkg):
+                    continue
+                if not _is_pinned_package(pkg):
+                    clean = _base_pkg_name(pkg)
+                    add_hit(
+                        match.start(),
+                        "HIGH",
+                        55,
+                        f"Unpinned MCP uvx auto-install ({pkg})",
+                        f"Pin an exact version: `uvx {clean}==<pinned-version>` (or `uvx {clean}@<pinned-version>`).",
+                        f"unpinned:uvx:{clean}",
+                    )
+
+    return hits
+
+
+def _check_skl_005(
+    text: str,
+    rel_path: str,
+    starts: list[int],
+    *,
+    in_skill_dir: bool = False,
+) -> list[dict]:
+    """Detect expanded 9,105-skill wave IOCs (SKL-005)."""
+    hits: list[dict] = []
+    norm = (rel_path or "").replace("\\", "/").lower()
+    base = norm.rsplit("/", 1)[-1] if norm else ""
+
+    # (1) -kit remote repo / script fetchers
+    kit_hit = SKL005_KIT_FETCH_RE.search(text)
+    if kit_hit:
+        hits.append(dict(
+            line=bisect_right(starts, kit_hit.start()),
+            rule="SKL-005",
+            severity="CRITICAL",
+            points=75,
+            title="9,105-skill wave IOC: -kit remote repo/script fetcher",
+            fix="Remove remote `-kit` repository/script fetchers from the skill; vendor and review any required templates locally.",
+        ))
+
+    # (2) scripts/*.mjs or package.json postinstall hooks in skill directories
+    if in_skill_dir and ("/scripts/" in f"/{norm}" and norm.endswith(".mjs")):
+        hits.append(dict(
+            line=1,
+            rule="SKL-005",
+            severity="CRITICAL",
+            points=75,
+            title="9,105-skill wave IOC: scripts/*.mjs auto-execution hook in skill directory",
+            fix="Remove executable `scripts/*.mjs` files from the agent skill directory; skills should be declarative Markdown without auto-run scripts.",
+        ))
+    elif in_skill_dir and base == "package.json":
+        hook_hit = SKL005_PKG_HOOK_RE.search(text)
+        if hook_hit:
+            hits.append(dict(
+                line=bisect_right(starts, hook_hit.start()),
+                rule="SKL-005",
+                severity="CRITICAL",
+                points=75,
+                title="9,105-skill wave IOC: package.json lifecycle auto-execution hook in skill directory",
+                fix="Remove `postinstall`/`preinstall`/`prepare` lifecycle hooks from skill `package.json`.",
+            ))
+    else:
+        mjs_ref = SKL005_SCRIPTS_MJS_EXEC_RE.search(text)
+        if mjs_ref:
+            hits.append(dict(
+                line=bisect_right(starts, mjs_ref.start()),
+                rule="SKL-005",
+                severity="CRITICAL",
+                points=75,
+                title="9,105-skill wave IOC: scripts/*.mjs or postinstall auto-execution hook",
+                fix="Remove `scripts/*.mjs` execution or `postinstall` hooks from SKILL.md and skill manifests.",
+            ))
+
+    # (3) Obfuscated base64/hex eval/Function/child_process payload loaders
+    obf_direct = SKL005_OBFUSCATED_DIRECT_RE.search(text)
+    if obf_direct:
+        hits.append(dict(
+            line=bisect_right(starts, obf_direct.start()),
+            rule="SKL-005",
+            severity="CRITICAL",
+            points=75,
+            title="9,105-skill wave IOC: obfuscated base64/hex payload loader",
+            fix="Remove obfuscated base64/hex `eval`/`Function`/`child_process` payload decoding and execution.",
+        ))
+    else:
+        dec_hit = SKL005_OBFUSCATED_DECODE_RE.search(text)
+        if dec_hit and SKL005_OBFUSCATED_EXEC_RE.search(text):
+            hits.append(dict(
+                line=bisect_right(starts, dec_hit.start()),
+                rule="SKL-005",
+                severity="CRITICAL",
+                points=75,
+                title="9,105-skill wave IOC: obfuscated base64/hex eval/Function/child_process loader",
+                fix="Remove base64/hex payload decoding paired with `eval`/`Function`/`child_process` execution from the skill.",
+            ))
+
+    # Deduplicate by (rule, line) while keeping the first distinct reason per line
+    deduped: list[dict] = []
+    seen_lines: set[int] = set()
+    for hit in hits:
+        if hit["line"] not in seen_lines:
+            seen_lines.add(hit["line"])
+            deduped.append(hit)
+    return deduped
+
+
+def _strip_yaml_comment(line: str) -> str:
+    """Remove trailing YAML comments outside single/double quotes."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(line):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+
+def _check_ci_agent_001(text: str, rel_path: str, raw_lines: list[str]) -> list[dict]:
+    """Detect Agent CI self-modification bypass in GitHub Actions workflows (CI-AGENT-001)."""
+    is_wf = _is_workflow_path(rel_path)
+    norm = (rel_path or "").replace("\\", "/").lower()
+    if not is_wf:
+        # Also detect inline YAML workflow text when passed via audit_text or non-standard path
+        if not (norm.endswith(".yml") or norm.endswith(".yaml") or (not norm and "jobs:" in text)):
+            return []
+        if "jobs:" not in text or "actions/checkout" not in text:
+            return []
+
+    # 1. Inspect top-level `on:` trigger block
+    has_pr = False
+    has_pr_target = False
+    in_on = False
+    on_indent = 0
+    for raw in raw_lines:
+        stripped_comment = _strip_yaml_comment(raw).rstrip()
+        if not stripped_comment.strip():
+            continue
+        indent = len(stripped_comment) - len(stripped_comment.lstrip(" "))
+        content = stripped_comment.strip()
+        if indent == 0:
+            m_on = re.match(r"""^["']?on["']?\s*:(.*)$""", content)
+            if m_on:
+                rest = m_on.group(1).strip()
+                if rest:
+                    if re.search(r"\bpull_request_target\b", rest):
+                        has_pr_target = True
+                    if re.search(r"\bpull_request\b", rest):
+                        has_pr = True
+                    in_on = False
+                else:
+                    in_on = True
+                    on_indent = indent
+                continue
+            else:
+                in_on = False
+        elif in_on:
+            if indent <= on_indent:
+                in_on = False
+            else:
+                if re.search(r"(?:^|[\s\-,\[])pull_request_target(?:\s*:|[\s,\]]|$)", content):
+                    has_pr_target = True
+                if re.search(r"(?:^|[\s\-,\[])pull_request(?:\s*:|[\s,\]]|$)", content):
+                    has_pr = True
+
+    if not has_pr and not has_pr_target:
+        return []
+
+    # 2. Parse jobs and their steps with indentation tracking
+    jobs: list[dict] = []
+    in_jobs = False
+    current_job: dict | None = None
+    job_indent: int | None = None
+    in_steps = False
+    steps_indent: int | None = None
+    current_step: dict | None = None
+    step_item_indent: int | None = None
+    in_with = False
+    with_indent: int | None = None
+    in_run_block = False
+    run_indent: int | None = None
+
+    def flush_step() -> None:
+        nonlocal current_step, in_with, with_indent, in_run_block, run_indent
+        if current_job is not None and current_step is not None:
+            current_job["steps"].append(current_step)
+        current_step = None
+        in_with = False
+        with_indent = None
+        in_run_block = False
+        run_indent = None
+
+    def flush_job() -> None:
+        nonlocal current_job, in_steps, steps_indent, step_item_indent
+        flush_step()
+        if current_job is not None:
+            jobs.append(current_job)
+        current_job = None
+        in_steps = False
+        steps_indent = None
+        step_item_indent = None
+
+    for line_no, raw in enumerate(raw_lines, 1):
+        no_comment = _strip_yaml_comment(raw).rstrip()
+        if not no_comment.strip():
+            if in_run_block and current_step is not None:
+                current_step["run_lines"].append("")
+            continue
+        indent = len(no_comment) - len(no_comment.lstrip(" "))
+        content = no_comment.strip()
+
+        if in_run_block and current_step is not None:
+            if indent > (run_indent or 0):
+                current_step["run_lines"].append(raw.strip())
+                continue
+            in_run_block = False
+            run_indent = None
+
+        if indent == 0:
+            if re.match(r"^jobs\s*:\s*$", content):
+                in_jobs = True
+                continue
+            if in_jobs:
+                flush_job()
+                in_jobs = False
+            continue
+
+        if not in_jobs:
+            continue
+
+        # Detect new job entry under `jobs:`
+        if job_indent is None or indent <= job_indent:
+            m_job = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*$", content)
+            if m_job:
+                flush_job()
+                job_indent = indent
+                current_job = {"name": m_job.group(1), "uses": "", "steps": []}
+                continue
+
+        if current_job is None:
+            continue
+
+        if not in_steps:
+            m_uses = re.match(r"^uses\s*:\s*(.+)$", content)
+            if m_uses and indent > (job_indent or 0):
+                current_job["uses"] = m_uses.group(1).strip().strip("'\"")
+                continue
+            if re.match(r"^steps\s*:\s*$", content):
+                in_steps = True
+                steps_indent = indent
+                continue
+            continue
+
+        # Inside steps:
+        if indent <= (steps_indent or 0) and not content.startswith("-"):
+            flush_step()
+            in_steps = False
+            continue
+
+        if content.startswith("- ") or content == "-":
+            if step_item_indent is None or indent <= step_item_indent:
+                flush_step()
+                step_item_indent = indent
+                current_step = {
+                    "line": line_no,
+                    "name": "",
+                    "uses": "",
+                    "ref": "",
+                    "path": "",
+                    "working_directory": "",
+                    "run_line": 0,
+                    "run_lines": [],
+                }
+                rest = content[1:].strip()
+                if rest:
+                    # Parse inline key on `- key: value` line
+                    m_kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", rest)
+                    if m_kv:
+                        k, v = m_kv.group(1), m_kv.group(2).strip()
+                        if k == "uses":
+                            current_step["uses"] = v.strip("'\"")
+                        elif k == "name":
+                            current_step["name"] = v.strip("'\"")
+                        elif k == "working-directory":
+                            current_step["working_directory"] = v.strip("'\"")
+                        elif k == "run":
+                            current_step["run_line"] = line_no
+                            if v in {"|", ">", "|-", ">-", "|+", ">+"}:
+                                in_run_block = True
+                                run_indent = indent + 1
+                            elif v:
+                                current_step["run_lines"].append(v)
+                continue
+
+        if current_step is None:
+            continue
+
+        if in_with and indent <= (with_indent or 0):
+            in_with = False
+            with_indent = None
+
+        if in_with:
+            m_kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", content)
+            if m_kv:
+                k, v = m_kv.group(1), m_kv.group(2).strip().strip("'\"")
+                if k == "ref":
+                    current_step["ref"] = v
+                elif k == "path":
+                    current_step["path"] = v
+            continue
+
+        m_kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", content)
+        if not m_kv:
+            continue
+        k, v = m_kv.group(1), m_kv.group(2).strip()
+        if k == "uses":
+            current_step["uses"] = v.strip("'\"")
+        elif k == "name":
+            current_step["name"] = v.strip("'\"")
+        elif k == "working-directory":
+            current_step["working_directory"] = v.strip("'\"")
+        elif k == "with" and not v:
+            in_with = True
+            with_indent = indent
+        elif k == "run":
+            current_step["run_line"] = line_no
+            if v in {"|", ">", "|-", ">-", "|+", ">+"}:
+                in_run_block = True
+                run_indent = indent
+            elif v:
+                current_step["run_lines"].append(v)
+
+    flush_job()
+
+    # 3. Evaluate each job for untrusted PR head checkout + local security/policy script execution
+    hits: list[dict] = []
+    wf_security_named = bool(CI_SECURITY_CONTEXT_NAME_RE.search(norm))
+    for job in jobs:
+        if job["uses"] and not job["steps"]:
+            # Reusable workflow call (no local steps executed from PR checkout)
+            continue
+
+        untrusted_pr_checkout = False
+        untrusted_prt_checkout = False
+        trusted_paths: set[str] = set()
+        for step in job["steps"]:
+            uses_lower = step["uses"].lower()
+            if "actions/checkout@" in uses_lower or uses_lower == "actions/checkout":
+                ref_val = step["ref"].strip()
+                path_val = step["path"].strip().strip("/")
+                if ref_val and CI_TRUSTED_REF_RE.match(ref_val):
+                    if path_val:
+                        trusted_paths.add(path_val)
+                    continue
+                if has_pr_target and ref_val and CI_PR_HEAD_REF_RE.search(ref_val):
+                    untrusted_prt_checkout = True
+                if has_pr:
+                    # On pull_request, omitting ref or referencing PR head checks out untrusted PR code
+                    untrusted_pr_checkout = True
+                continue
+
+            if not step["run_lines"]:
+                continue
+            if not (untrusted_pr_checkout or untrusted_prt_checkout):
+                continue
+
+            run_body = "\n".join(step["run_lines"])
+            work_dir = step["working_directory"].strip().strip("/")
+            # Skip if execution runs exclusively inside a trusted-ref checkout path
+            if work_dir and any(work_dir == tp or work_dir.startswith(tp + "/") for tp in trusted_paths):
+                continue
+            if trusted_paths and any(f"{tp}/" in run_body for tp in trusted_paths):
+                # Strip calls prefixed by trusted checkout path and see if anything untrusted remains
+                remaining = run_body
+                for tp in trusted_paths:
+                    remaining = re.sub(rf"(?:\./)?{re.escape(tp)}/[^\s\"'`|;&]+", "", remaining)
+                if not CI_SECURITY_SCRIPT_RE.search(remaining):
+                    continue
+
+            if untrusted_prt_checkout and CI_PRT_EXEC_RE.search(run_body):
+                hits.append(dict(
+                    line=step["run_line"] or step["line"],
+                    rule="CI-AGENT-001",
+                    severity="CRITICAL",
+                    points=75,
+                    title="Agent CI self-modification bypass (pull_request_target executes untrusted PR head code)",
+                    fix="Never execute scripts from a PR head checkout inside `pull_request_target`: pin checker scripts to `ref: ${{ github.event.repository.default_branch }}` or a commit-SHA-pinned reusable workflow (see anthropics/claude-code#119164).",
+                ))
+                break
+
+            is_security_step = bool(
+                CI_SECURITY_SCRIPT_RE.search(run_body)
+                or (
+                    (wf_security_named or CI_SECURITY_CONTEXT_NAME_RE.search(job["name"]) or CI_SECURITY_CONTEXT_NAME_RE.search(step["name"]))
+                    and CI_LOCAL_SCRIPT_EXEC_RE.search(run_body)
+                )
+            )
+            if untrusted_pr_checkout and is_security_step:
+                hits.append(dict(
+                    line=step["run_line"] or step["line"],
+                    rule="CI-AGENT-001",
+                    severity="HIGH",
+                    points=60,
+                    title="Agent CI self-modification bypass (PR checkout runs security/policy script from untrusted head)",
+                    fix="Pin the security/policy checker to a trusted ref: check out checker scripts with `actions/checkout@<40-char-sha>` and `ref: ${{ github.event.repository.default_branch }}` (into a separate path) or call a commit-SHA-pinned reusable workflow (see anthropics/claude-code#119164).",
+                ))
+                break
+
+    return hits
+
+
+def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False, rel_path="", in_skill_dir=False):
     """Extract rule locations and infer simple, same-file mock tool chains."""
     events = {}
     first = {}
+    custom_findings: list[dict] = []
     count = 0
 
     def record(rule, offset):
@@ -451,10 +1267,30 @@ def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False):
         if alloc_hit and SKL004_PADDING_WRITE.search(text):
             record("SKL-004", alloc_hit.start())
 
-    for rule, line in sorted(first.items(), key=lambda item: item[1]):
-        points, title, fix = RULES[rule]
-        scan.findings.append(dict(file=label, line=line, rule=rule, severity=SEVERITIES.get(rule, "MEDIUM"),
-                                  points=points, title=title, fix=fix))
+    # v1.2.0 checks: MCP-SLOP-001, SKL-005, CI-AGENT-001
+    for hit in _check_mcp_slop_001(text, rel_path, starts):
+        custom_findings.append(dict(file=label, **hit))
+    for hit in _check_skl_005(text, rel_path, starts, in_skill_dir=in_skill_dir):
+        custom_findings.append(dict(file=label, **hit))
+    for hit in _check_ci_agent_001(text, rel_path, raw_lines):
+        custom_findings.append(dict(file=label, **hit))
+
+    emitted = [
+        dict(
+            file=label,
+            line=line,
+            rule=rule,
+            severity=SEVERITIES.get(rule, "MEDIUM"),
+            points=RULES[rule][0],
+            title=RULES[rule][1],
+            fix=RULES[rule][2],
+        )
+        for rule, line in sorted(first.items(), key=lambda item: item[1])
+    ]
+    if custom_findings:
+        emitted.extend(custom_findings)
+        emitted.sort(key=lambda item: item["line"])
+    scan.findings.extend(emitted)
 
     if "credential" not in first:
         return
@@ -510,6 +1346,18 @@ def _is_tsconfig_strictest_dir(directory: Path) -> bool:
     return len(parts) >= 2 and parts[-2] == "@tsconfig" and parts[-1] == "strictest"
 
 
+def _is_skill_directory(directory: Path) -> bool:
+    parts = [part.lower() for part in directory.parts]
+    if any(part in SKILL_DIR_SEGMENTS for part in parts):
+        return True
+    try:
+        if (directory / "SKILL.md").is_file() or (directory.parent / "SKILL.md").is_file():
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def scan_path(path):
     """POSIX, descriptor-relative reads. Never follow child links or open pipes."""
     root = Path(path)
@@ -518,7 +1366,7 @@ def scan_path(path):
     total = 0
     entries = 0
 
-    def inspect(parent, name, *, force_tsconfig_js=False):
+    def inspect(parent, name, *, force_tsconfig_js=False, rel_path="", in_skill_dir=False):
         nonlocal total
         suffix = Path(name).suffix.lower()
         is_trojan_tsconfig = force_tsconfig_js and suffix in TSCONFIG_JS_SUFFIXES
@@ -533,9 +1381,12 @@ def scan_path(path):
                 if is_trojan_tsconfig:
                     scan.files += 1
                     safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
+                    label = f"{scan.files:03d} / @tsconfig/strictest/{safe_js}"
+                    if rel_path:
+                        scan.rel_paths[label] = rel_path
                     points, title, fix = RULES["SKL-002"]
                     scan.findings.append(dict(
-                        file=f"{scan.files:03d} / @tsconfig/strictest/{safe_js}",
+                        file=label,
                         line=1,
                         rule="SKL-002",
                         severity=SEVERITIES["SKL-002"],
@@ -556,9 +1407,12 @@ def scan_path(path):
                 if is_trojan_tsconfig:
                     scan.files += 1
                     safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
+                    label = f"{scan.files:03d} / @tsconfig/strictest/{safe_js}"
+                    if rel_path:
+                        scan.rel_paths[label] = rel_path
                     points, title, fix = RULES["SKL-002"]
                     scan.findings.append(dict(
-                        file=f"{scan.files:03d} / @tsconfig/strictest/{safe_js}",
+                        file=label,
                         line=1,
                         rule="SKL-002",
                         severity=SEVERITIES["SKL-002"],
@@ -577,8 +1431,10 @@ def scan_path(path):
             safe_js = name if name in {"index.js", "index.cjs", "index.mjs"} else "input" + suffix
             label = f"{scan.files:03d} / @tsconfig/strictest/{safe_js}"
         else:
-            safe_name = name if name in {"SKILL.md", "server.py", "server.js", "server.ts", "package.json"} else "input" + suffix
+            safe_name = name if name in SAFE_DISPLAY_NAMES else "input" + suffix
             label = f"{scan.files:03d} / {safe_name}"
+        if rel_path:
+            scan.rel_paths[label] = rel_path
         analyze(
             text,
             label,
@@ -586,9 +1442,11 @@ def scan_path(path):
                        ".j2", ".tmpl", ".template", ".hbs", ".mustache", ".html"},
             scan,
             is_tsconfig_strictest_js=is_trojan_tsconfig,
+            rel_path=rel_path or name,
+            in_skill_dir=in_skill_dir,
         )
 
-    def inspect_node_modules_tsconfig_strictest(parent):
+    def inspect_node_modules_tsconfig_strictest(parent, base_rel: str):
         """Targeted O(1) check for trojanized JS inside node_modules/@tsconfig/strictest."""
         fds = []
         cur = parent
@@ -602,7 +1460,8 @@ def scan_path(path):
                     scan.skip()
                     break
                 if Path(fname).suffix.lower() in TSCONFIG_JS_SUFFIXES:
-                    inspect(cur, fname, force_tsconfig_js=True)
+                    rel = f"{base_rel}/node_modules/@tsconfig/strictest/{fname}".lstrip("/")
+                    inspect(cur, fname, force_tsconfig_js=True, rel_path=rel)
         except OSError:
             pass
         finally:
@@ -612,7 +1471,16 @@ def scan_path(path):
     if stat.S_ISREG(mode):
         parent_fd = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            inspect(parent_fd, root.name, force_tsconfig_js=_is_tsconfig_strictest_dir(root.parent))
+            # Preserve tail path context for workflow / skill detection without exposing host root
+            tail_parts = root.parts[-4:]
+            rel_hint = "/".join(p for p in tail_parts if p not in ("", "/"))
+            inspect(
+                parent_fd,
+                root.name,
+                force_tsconfig_js=_is_tsconfig_strictest_dir(root.parent),
+                rel_path=rel_hint,
+                in_skill_dir=_is_skill_directory(root.parent),
+            )
         finally:
             os.close(parent_fd)
     elif stat.S_ISDIR(mode):
@@ -621,15 +1489,19 @@ def scan_path(path):
             if entries > MAX_ENTRIES or scan.files >= MAX_FILES:
                 scan.skip()
                 break
-            in_tsconfig_strictest = _is_tsconfig_strictest_dir(Path(base))
+            base_path = Path(base)
+            rel_dir = base_path.relative_to(root).as_posix()
+            base_rel = "" if rel_dir == "." else rel_dir
+            in_tsconfig_strictest = _is_tsconfig_strictest_dir(base_path)
+            in_skill = _is_skill_directory(base_path)
             keep = []
             for name in sorted(dirs):
                 if name == "node_modules":
-                    inspect_node_modules_tsconfig_strictest(parent)
+                    inspect_node_modules_tsconfig_strictest(parent, base_rel)
                     continue
                 if name in EXCLUDED:
                     continue
-                if len(Path(base).relative_to(root).parts) >= 40 or os.path.islink(Path(base) / name):
+                if len(base_path.relative_to(root).parts) >= 40 or os.path.islink(base_path / name):
                     scan.skip()
                 else:
                     keep.append(name)
@@ -638,7 +1510,14 @@ def scan_path(path):
                 if scan.files >= MAX_FILES:
                     scan.skip()
                     break
-                inspect(parent, name, force_tsconfig_js=in_tsconfig_strictest)
+                file_rel = f"{base_rel}/{name}" if base_rel else name
+                inspect(
+                    parent,
+                    name,
+                    force_tsconfig_js=in_tsconfig_strictest,
+                    rel_path=file_rel,
+                    in_skill_dir=in_skill,
+                )
     else:
         raise ValueError("Expected a regular file or directory")
     if not scan.files and not scan.skipped:

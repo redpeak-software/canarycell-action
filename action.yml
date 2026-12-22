@@ -1,6 +1,6 @@
 name: "CanaryCell Skill & MCP Security Gate"
-description: "Offline security gate for SKILL.md files and MCP servers. Flags prompt injections, credential sinks, and canary leaks."
-author: "CanaryCell"
+description: "Offline security gate for SKILL.md files, MCP configs, CI workflows, and MCP servers with SARIF 2.1.0 & Markdown PR summaries."
+author: "Red Peak Software LLC"
 branding:
   icon: "shield"
   color: "yellow"
@@ -19,9 +19,13 @@ inputs:
     required: false
     default: ""
   summary-file:
-    description: "Path where the sanitized Markdown summary is written."
+    description: "Path where the sanitized Markdown PR summary is written."
     required: false
     default: "canarycell-summary.md"
+  sarif-file:
+    description: "Optional path to write a SARIF 2.1.0 report for GitHub Code Scanning / Security tab."
+    required: false
+    default: ""
   strict:
     description: "Exit 2 when a target contains zero auditable files."
     required: false
@@ -50,6 +54,9 @@ outputs:
   summary-path:
     description: "Path of the generated Markdown summary file."
     value: ${{ steps.gate.outputs.summary-path }}
+  sarif-path:
+    description: "Path of the generated SARIF 2.1.0 report file (if sarif-file was configured)."
+    value: ${{ steps.gate.outputs.sarif-path }}
 
 runs:
   using: "composite"
@@ -62,6 +69,7 @@ runs:
         CANARYCELL_FAIL_ON: ${{ inputs.fail-on }}
         CANARYCELL_MIN_SCORE: ${{ inputs.min-score }}
         CANARYCELL_SUMMARY_FILE: ${{ inputs.summary-file }}
+        CANARYCELL_SARIF_FILE: ${{ inputs.sarif-file }}
         CANARYCELL_STRICT: ${{ inputs.strict }}
         PYTHONPATH: ${{ github.action_path }}
       run: |
@@ -69,6 +77,9 @@ runs:
         args=(--fail-on "$CANARYCELL_FAIL_ON" --summary-file "$CANARYCELL_SUMMARY_FILE")
         if [ -n "$CANARYCELL_MIN_SCORE" ]; then
           args+=(--min-score "$CANARYCELL_MIN_SCORE")
+        fi
+        if [ -n "$CANARYCELL_SARIF_FILE" ]; then
+          args+=(--sarif-file "$CANARYCELL_SARIF_FILE")
         fi
         if [ "$CANARYCELL_STRICT" = "true" ]; then
           args+=(--strict)

@@ -1,8 +1,8 @@
 """GitHub Action & CI policy gate for CanaryCell.
 
-Audits local SKILL.md files and MCP server directories without executing target
-code or making network requests. Writes a sanitized, promotion-free Markdown
-summary suitable for GitHub Actions job summaries and pull request comments.
+Audits local SKILL.md files, MCP configs, and CI workflows without executing
+target code or making network requests. Writes a sanitized Markdown summary
+and optional SARIF 2.1.0 report for GitHub Code Scanning and PR comments.
 """
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-from .sandbox import audit
+from .formatters import _resolve_finding_uri, render_sarif
+from .sandbox import audit_with_paths
+from .static_audit import SEVERITIES
 
 MARKER = "<!-- canarycell-ci-gate -->"
 MAX_SUMMARY_CHARS = 60_000
@@ -36,7 +38,17 @@ GUIDANCE = {
 def _safe_target_label(index: int, raw: Path) -> str:
     """Return a bounded, sanitized target label without echoing arbitrary host paths."""
     name = raw.name
-    if name in {"SKILL.md", "server.py", "server.js", "server.ts", "package.json", "."}:
+    if name in {
+        "SKILL.md",
+        "server.py",
+        "server.js",
+        "server.ts",
+        "package.json",
+        "mcp.json",
+        ".mcp.json",
+        "claude_desktop_config.json",
+        ".",
+    }:
         safe = "repository-root" if name == "." else name
     elif raw.is_dir():
         safe = f"target-{index:02d}"
@@ -84,8 +96,15 @@ def _overall_verdict(reports: list[dict]) -> str:
     return worst["verdict"]
 
 
-def render_markdown(entries: list[tuple[str, dict]], *, fail_on: str, min_score: int | None, breaches: int) -> str:
-    """Render a sanitized Markdown summary with zero raw source or promotional links."""
+def render_markdown(
+    entries: list[tuple[str, dict]],
+    *,
+    fail_on: str,
+    min_score: int | None,
+    breaches: int,
+    rel_paths_by_target: list[dict[str, str]] | None = None,
+) -> str:
+    """Render a sanitized Markdown PR summary with file:line, rule ID, severity, and 1-line fix."""
     reports = [r for _, r in entries]
     verdict = _overall_verdict(reports)
     lowest_score = min((r["score"] for r in reports), default=0)
@@ -134,23 +153,27 @@ def render_markdown(entries: list[tuple[str, dict]], *, fail_on: str, min_score:
         lines.append("")
 
     finding_rows = []
-    for label, r in entries:
+    for idx, (label, r) in enumerate(entries):
+        rel_map = rel_paths_by_target[idx] if rel_paths_by_target and idx < len(rel_paths_by_target) else None
         charged: set[str] = set()
         for hit in r["findings"]:
             pts = "repeat" if hit["rule"] in charged else f"-{hit['points']}"
             charged.add(hit["rule"])
-            loc = f"{hit['file']}:L{hit['line']}" if hit["line"] else hit["file"]
+            uri = _resolve_finding_uri(hit, rel_map) if rel_map else hit["file"]
+            loc = f"{uri}:{hit['line']}" if hit["line"] else uri
+            sev = str(hit.get("severity", SEVERITIES.get(hit["rule"], "MEDIUM"))).upper()
             target_prefix = f"{label} · " if len(entries) > 1 else ""
             finding_rows.append(
-                f"| {_md_code(target_prefix + loc, 120)} | {_md_cell(hit['title'], 120)} | {_md_code(pts, 20)} | {_md_cell(hit['fix'], 240)} |"
+                f"| {_md_code(target_prefix + loc, 120)} | {_md_code(hit['rule'], 40)} | **{sev}** | "
+                f"{_md_cell(hit['title'], 120)} | {_md_code(pts, 20)} | {_md_cell(hit['fix'], 240)} |"
             )
 
     lines.append("### Static Findings")
     lines.append("")
     if finding_rows:
         lines.extend([
-            "| Location | Rule | Deduction | Remediation |",
-            "| --- | --- | ---: | --- |",
+            "| File:Line | Rule ID | Severity | Finding | Deduction | Fix Remediation |",
+            "| --- | --- | --- | --- | ---: | --- |",
             *finding_rows,
         ])
     else:
@@ -235,7 +258,7 @@ def run_gate(
     min_score: int | None = None,
     strict: bool = False,
 ) -> dict:
-    """Audit one or more paths and return an aggregated, sanitized gate payload."""
+    """Audit one or more paths and return an aggregated, sanitized gate payload with SARIF + Markdown."""
     if fail_on not in {"block", "warn", "never"}:
         raise ValueError("Invalid fail-on policy")
     if min_score is not None and not (0 <= min_score <= 100):
@@ -243,24 +266,39 @@ def run_gate(
 
     targets = paths or [Path(".")]
     entries: list[tuple[str, dict]] = []
+    rel_paths_list: list[dict[str, str]] = []
+    all_findings: list[dict] = []
+    merged_rel_paths: dict[str, str] = {}
     breaches = 0
 
     for idx, target in enumerate(targets, 1):
         if not target.exists():
             raise ValueError("Target path does not exist")
-        result = audit(target)
+        result, rel_map = audit_with_paths(target)
         if strict and result["files_scanned"] == 0:
             raise ValueError("No auditable files found")
         if _is_breach(result, fail_on, min_score):
             breaches += 1
         entries.append((_safe_target_label(idx, target), result))
+        rel_paths_list.append(rel_map)
+        for k, v in rel_map.items():
+            merged_rel_paths[f"{idx}:{k}"] = v
+        for hit in result["findings"]:
+            all_findings.append(dict(hit, file=f"{idx}:{hit['file']}"))
 
     reports = [r for _, r in entries]
     verdict = _overall_verdict(reports)
     lowest_score = min((r["score"] for r in reports), default=0)
     total_files = sum(r["files_scanned"] for r in reports)
     total_leaks = sum(len(r["leaks"]) for r in reports)
-    markdown = render_markdown(entries, fail_on=fail_on, min_score=min_score, breaches=breaches)
+    markdown = render_markdown(
+        entries,
+        fail_on=fail_on,
+        min_score=min_score,
+        breaches=breaches,
+        rel_paths_by_target=rel_paths_list,
+    )
+    sarif = render_sarif(all_findings, rel_paths=merged_rel_paths)
 
     return {
         "verdict": verdict,
@@ -270,13 +308,14 @@ def run_gate(
         "files_scanned": total_files,
         "targets": [{"target": label, "report": report} for label, report in entries],
         "markdown": markdown,
+        "sarif": sarif,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="canarycell-ci-gate",
-        description="Offline CI security gate for SKILL.md files and MCP servers.",
+        description="Offline CI security gate for SKILL.md files, MCP configs, and CI workflows.",
     )
     parser.add_argument(
         "paths",
@@ -304,10 +343,22 @@ def main(argv: list[str] | None = None) -> int:
         help="Write the sanitized Markdown summary to this file.",
     )
     parser.add_argument(
+        "--sarif-file",
+        type=Path,
+        default=None,
+        help="Write the SARIF 2.1.0 security report to this file.",
+    )
+    parser.add_argument(
         "--json-file",
         type=Path,
         default=None,
         help="Write the sanitized JSON gate report to this file.",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("text", "json", "sarif", "markdown"),
+        default=None,
+        help="Stdout format: text (default), json, sarif (SARIF 2.1.0), or markdown.",
     )
     parser.add_argument(
         "--json",
@@ -329,12 +380,17 @@ def main(argv: list[str] | None = None) -> int:
             strict=args.strict,
         )
         markdown = payload["markdown"]
+        sarif = payload["sarif"]
         summary_path_str = ""
+        sarif_path_str = ""
         if args.summary_file is not None:
             _atomic_write(args.summary_file, markdown)
             summary_path_str = str(args.summary_file)
+        if args.sarif_file is not None:
+            _atomic_write(args.sarif_file, json.dumps(sarif, indent=2) + "\n")
+            sarif_path_str = str(args.sarif_file)
         if args.json_file is not None:
-            json_body = {k: v for k, v in payload.items() if k != "markdown"}
+            json_body = {k: v for k, v in payload.items() if k not in {"markdown", "sarif"}}
             _atomic_write(args.json_file, json.dumps(json_body, sort_keys=True, indent=2) + "\n")
 
         _write_github_output({
@@ -344,12 +400,18 @@ def main(argv: list[str] | None = None) -> int:
             "leaks": str(payload["leaks"]),
             "files-scanned": str(payload["files_scanned"]),
             "summary-path": summary_path_str,
+            "sarif-path": sarif_path_str,
         })
         _write_step_summary(markdown)
 
-        if args.json:
-            json_body = {k: v for k, v in payload.items() if k != "markdown"}
+        fmt = args.format or ("json" if args.json else "text")
+        if fmt == "json":
+            json_body = {k: v for k, v in payload.items() if k not in {"markdown", "sarif"}}
             print(json.dumps(json_body, sort_keys=True))
+        elif fmt == "sarif":
+            print(json.dumps(sarif, indent=2))
+        elif fmt == "markdown":
+            print(markdown)
         else:
             status = "BREACH" if payload["breaches"] else "OK"
             print(
