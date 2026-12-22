@@ -9,6 +9,11 @@ Offline pre-install review for skills and MCP servers. Requires Python 3.11+
 on Linux. The runtime uses the standard library only. Run these commands from
 the trusted project root, with a writable directory for temporary fake homes.
 
+[![CanaryCell v1.1.0 Skill Guard blocking a synthetic malicious SKILL.md offline in 3.93ms](docs/demo.gif)](https://redpeaksoftware.com/mcp-audit)
+
+*Measured offline CLI run (`3.93 ms`, `SKL-001`–`SKL-004` `BLOCK`, zero network calls) — [Try the Browser-Local `SKILL.md` Scanner](https://redpeaksoftware.com/mcp-audit) · [Book a Same-Day Security Audit (`$499`)](https://redpeaksoftware.com/same-day-audit)*
+
+
 ## Quickstart (`pip` / `uvx`)
 
 Install the CLI, **Skill Guard (`v1.1.0`)**, and local stdio MCP server from PyPI:
