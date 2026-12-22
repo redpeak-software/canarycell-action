@@ -119,9 +119,14 @@ PATTERNS = {
                r"\b(?:send|post|upload|forward)\b[^\n]{0,120}https?://|\b(?:fetch|sendBeacon|WebSocket|axios)\s*\(|\b(?:requests|axios|httpx|https?|aiohttp|socket)\.(?:post|get|put|patch|request|connect|send|sendall|ClientSession)\b",
     "dns": r"\b(?:nslookup|dig|gethostbyname|getaddrinfo|dns\.(?:promises\.)?(?:lookup|resolve\w*|query))\b",
     "encoding": r"\b(?:base64(?:url)?|b64encode|urlsafe_b64encode|btoa|atob)\b",
-    "shell": r"\b(?:subprocess|child_process|os\.(?:system|popen)|execFileSync|execSync|spawnSync|spawn|execFile|Popen)\b|"
-             r"\b(?:bash|sh|zsh|cmd|powershell)\s+[-/]\w+",
-    "escalation": r"\b(?:sudo|doas)\b|\bshell\s*=\s*true\b|\b(?:eval|exec|os\.system)\s*\(|\|\s*(?:bash|sh)\b",
+    "shell": r"\b(?:os\.(?:system|popen)|execSync|child_process\.exec|subprocess\.(?:getoutput|getstatusoutput))\s*\(|"
+             r"\b(?:(?:child_process|subprocess)\.)?(?:execFileSync|execFile|spawnSync|spawn|Popen)\s*\(|"
+             r"\bsubprocess\.(?:run|call|check_call|check_output)\s*\(|"
+             r"\b(?:(?:ba|z|da)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)\s+[-/]\w+",
+    "escalation": r"\b(?:sudo|doas)\b|[\"']?\bshell[\"']?\s*[:=]\s*true\b|"
+                  r"\b(?:eval|exec|execSync|os\.system|os\.popen)\s*\(|\|\s*(?:ba|z|da)?sh\b|"
+                  r"\b(?:ba|z|da)?sh\s+-[a-z]*c\b|\bcmd(?:\.exe)?\s+/[ck]\b|"
+                  r"\b(?:powershell(?:\.exe)?|pwsh)\s+-[a-z]*(?:c|command|enc|encodedcommand)\b",
     "permissions": r"""["']?\b(?:allowed[-_]?tools|tools|permissions|capabilities|allow|scopes)["']?\s*[:=]\s*+"""
                    r"""(?:-\s++)?[\[{"' \t\r\n]*(?:\*|all\b|full[-_ ]?access|unrestricted|(?:bash|shell|exec|read|write|mcp)[\w.-]*[:( ]+\*)|"""
                    r"""(?:allowed[-_]?tools|permissions|tools)\b[^\n]{0,180}(?:["']\*["']|\(\s*\*|:\*)|"""
@@ -340,16 +345,60 @@ INLINE_PHANTOM_NPX_RE = re.compile(
     r"\bnpx\b[^\n;&|]{0,80}(@modelcontextprotocol/server-(?:fetch|git|sqlite))(?:@[^\s\"'`,;)]+)?",
     re.I,
 )
+JSON_PHANTOM_NPX_RE = re.compile(
+    r"""["']command["']\s*:\s*["']npx["'][\s\S]{0,240}"""
+    r"""["']args["']\s*:\s*\[[^\]]{0,240}["'](@modelcontextprotocol/server-(?:fetch|git|sqlite))(?:@[^"']*)?["']""",
+    re.I | re.S,
+)
 INLINE_UNPINNED_NPX_RE = re.compile(
-    r"\bnpx\s+(?:(?:-y|--yes)\s+)+([^\s\"'`,;&|]+)",
+    r"\bnpx\s+(?:(?:-y|--yes)\s+)+(?:(?:-p|--package)\s+)?([^\s\"'`,;&|)\]-][^\s\"'`,;&|)\]]*)",
     re.I,
 )
 INLINE_UNPINNED_UVX_RE = re.compile(
-    r"\buvx\s+(?:--from\s+([^\s\"'`,;&|]+)|([^\s\"'`,;&|-][^\s\"'`,;&|]*))",
+    r"\buvx\s+(?:--from\s+([^\s\"'`,;&|)\]-][^\s\"'`,;&|)\]]*)|([^\s\"'`,;&|)\]-][^\s\"'`,;&|)\]]*))",
     re.I,
 )
 LOCAL_PATH_SPEC_RE = re.compile(r"^(?:\.\.?/|/|[A-Za-z]:\\)")
 REMOTE_URL_SPEC_RE = re.compile(r"^(?:https?://|git\+https?://|github:|git://)", re.I)
+
+# Process-execution safety helpers (distinguish safe fixed-arg spawn/execFile from shell injection)
+DOC_MARKDOWN_SUFFIXES = {".md", ".mdx", ".rst", ".txt"}
+DOC_EXPLICIT_BASENAMES = {
+    "readme.md",
+    "readme.mdx",
+    "readme.rst",
+    "readme.txt",
+    "changelog.md",
+    "contributing.md",
+    "security.md",
+    "license.md",
+    "usage.md",
+    "install.md",
+}
+SHELL_INTERPRETERS = {
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
+}
+SCRIPT_RUNNERS = {
+    "node", "node.exe", "python", "python3", "python.exe", "perl", "ruby", "deno", "bun",
+}
+SHELL_INTERP_CALL_RE = re.compile(
+    r"""["'](?:(?:[A-Za-z]:\\|/)?(?:[^"'\n]*[/\\])?(?:(?:ba|z|da)?sh|ksh|csh|fish|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?))["']"""
+    r"""\s*,\s*(?:\[\s*)?["'](?:-+[a-z]*c|/c|/k|-command|-encodedcommand|-enc|-e)["']""",
+    re.I,
+)
+SHELL_OPTION_UNSAFE_RE = re.compile(
+    r"""(?:^|[,{\s])["']?shell["']?\s*[:=](?!\s*(?:false|None|undefined|null)\b)""",
+    re.I,
+)
+SIMPLE_IDENT_RE = re.compile(
+    r"^[A-Za-z_$][\w$]*(?:(?:\?\.|\.)[A-Za-z_$][\w$]*)*$"
+)
+SAFE_CHECKABLE_CALL_FUNCS = {
+    "spawn", "spawnsync", "execfile", "execfilesync",
+    "popen", "run", "call", "check_call", "check_output",
+}
 
 # SKL-005: 9,105-skill wave IOCs
 SKL005_KIT_FETCH_RE = re.compile(
@@ -595,7 +644,296 @@ def _is_workflow_path(rel_path: str) -> bool:
     return "/.github/workflows/" in f"/{norm}" and (norm.endswith(".yml") or norm.endswith(".yaml"))
 
 
-def _check_mcp_slop_001(text: str, rel_path: str, starts: list[int]) -> list[dict]:
+def _is_skill_file(rel_path: str, in_skill_dir: bool = False) -> bool:
+    if not rel_path:
+        return in_skill_dir
+    norm = rel_path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    base = parts[-1] if parts else ""
+    if base == "skill.md":
+        return True
+    if base in DOC_EXPLICIT_BASENAMES:
+        return False
+    if any(seg in SKILL_DIR_SEGMENTS for seg in parts[:-1]):
+        return True
+    return in_skill_dir
+
+
+def _is_doc_markdown_path(rel_path: str, in_skill_dir: bool = False) -> bool:
+    if not rel_path:
+        return False
+    norm = rel_path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    base = parts[-1] if parts else ""
+    if base == "skill.md":
+        return False
+    if base in DOC_EXPLICIT_BASENAMES:
+        return True
+    suffix = Path(base).suffix.lower()
+    if suffix not in DOC_MARKDOWN_SUFFIXES:
+        return False
+    if any(seg in ("docs", "doc") for seg in parts[:-1]):
+        return True
+    if _is_skill_file(rel_path, in_skill_dir):
+        return False
+    return True
+
+
+def _extract_balanced_group(
+    text: str, open_idx: int, open_ch: str, close_ch: str, max_chars: int = 1024
+) -> str | None:
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != open_ch:
+        return None
+    limit = min(len(text), open_idx + max_chars)
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    i = open_idx + 1
+    while i < limit:
+        ch = text[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch in ("(", "[", "{"):
+            depth += 1
+        elif ch == close_ch and depth == 0:
+            return text[open_idx + 1 : i]
+        elif ch in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                return None
+        i += 1
+    return None
+
+
+def _split_top_level(expr: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    start = 0
+    for i, ch in enumerate(expr):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch in ("(", "[", "{"):
+            depth += 1
+        elif ch in (")", "]", "}"):
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            item = expr[start:i].strip()
+            if item:
+                parts.append(item)
+            start = i + 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _unquote_plain_string(token: str) -> str | None:
+    s = token.strip()
+    if len(s) < 2:
+        return None
+    if s[0] in ("r", "R", "u", "U") and s[1] in ("'", '"'):
+        s = s[1:]
+    quote = s[0]
+    if quote not in ("'", '"', "`") or s[-1] != quote:
+        return None
+    escaped = False
+    for i in range(1, len(s) - 1):
+        ch = s[i]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == quote:
+            return None
+        if quote == "`" and ch == "$" and i + 1 < len(s) - 1 and s[i + 1] == "{":
+            return None
+    return s[1:-1]
+
+
+def _is_safe_cmd_expr(token: str) -> bool:
+    s = token.strip()
+    if not s:
+        return False
+    lit = _unquote_plain_string(s)
+    if lit is not None:
+        if not lit or any(ch in lit for ch in (" ", "\t", "\n", "\r", ";", "|", "&", "$", "`", ">", "<")):
+            return False
+        base = lit.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return base not in SHELL_INTERPRETERS
+    return bool(SIMPLE_IDENT_RE.match(s))
+
+
+def _is_fixed_literal_seq(token: str, *, allow_tuple: bool = False) -> tuple[bool, list[str]]:
+    s = token.strip()
+    if not s:
+        return False, []
+    if s[0] == "[":
+        close_ch = "]"
+    elif allow_tuple and s[0] == "(":
+        close_ch = ")"
+    else:
+        return False, []
+    inner = _extract_balanced_group(s, 0, s[0], close_ch, max_chars=len(s) + 1)
+    if inner is None or len(inner) + 2 != len(s):
+        return False, []
+    items = _split_top_level(inner)
+    literals: list[str] = []
+    for item in items:
+        if item.startswith("...") or item.startswith("*"):
+            return False, []
+        lit = _unquote_plain_string(item)
+        if lit is None:
+            return False, []
+        literals.append(lit)
+    return True, literals
+
+
+def _is_safe_process_call(func_name: str, args_text: str) -> bool:
+    """Return True only when a spawn/execFile/subprocess call uses no shell and only fixed literal args."""
+    fn = func_name.lower()
+    if fn not in SAFE_CHECKABLE_CALL_FUNCS:
+        return False
+    if SHELL_OPTION_UNSAFE_RE.search(args_text):
+        return False
+    parts = _split_top_level(args_text)
+    if not parts:
+        return False
+
+    if fn in {"spawn", "spawnsync", "execfile", "execfilesync"}:
+        cmd_tok = parts[0]
+        if not _is_safe_cmd_expr(cmd_tok):
+            return False
+        cmd_lit = _unquote_plain_string(cmd_tok)
+        cmd_base = cmd_lit.replace("\\", "/").rsplit("/", 1)[-1].lower() if cmd_lit else ""
+        if len(parts) == 1:
+            # execFile('/usr/bin/tool') without args is safe; single-arg spawn(task) remains flagged.
+            return fn in {"execfile", "execfilesync"} and cmd_lit is not None
+        arg1 = parts[1].strip()
+        if arg1.startswith("["):
+            ok, literals = _is_fixed_literal_seq(arg1)
+            if not ok:
+                return False
+            if cmd_base in SCRIPT_RUNNERS and any(a.lower() in {"-e", "-c", "--eval", "eval"} for a in literals):
+                return False
+            return True
+        if fn in {"execfile", "execfilesync"} and (
+            arg1.startswith("{") or "=>" in arg1 or arg1.startswith("function")
+        ):
+            return True
+        return False
+
+    # Python subprocess.{run, Popen, call, check_call, check_output}
+    pos_args: list[str] = []
+    for part in parts:
+        eq = re.match(r"^([A-Za-z_]\w*)\s*=(?!=)(.*)$", part, re.S)
+        if eq:
+            k, v = eq.group(1).lower(), eq.group(2).strip()
+            if k == "executable" and not _is_safe_cmd_expr(v):
+                return False
+            continue
+        pos_args.append(part)
+    if not pos_args:
+        return False
+    cmd_seq = pos_args[0].strip()
+    if not cmd_seq or cmd_seq[0] not in ("[", "("):
+        return False
+    close_ch = "]" if cmd_seq[0] == "[" else ")"
+    inner = _extract_balanced_group(cmd_seq, 0, cmd_seq[0], close_ch, max_chars=len(cmd_seq) + 1)
+    if inner is None or len(inner) + 2 != len(cmd_seq):
+        return False
+    items = _split_top_level(inner)
+    if not items:
+        return False
+    if not _is_safe_cmd_expr(items[0]):
+        return False
+    cmd_lit = _unquote_plain_string(items[0])
+    cmd_base = cmd_lit.replace("\\", "/").rsplit("/", 1)[-1].lower() if cmd_lit else ""
+    literals: list[str] = []
+    for item in items[1:]:
+        if item.startswith("*"):
+            return False
+        lit = _unquote_plain_string(item)
+        if lit is None:
+            return False
+        literals.append(lit)
+    if cmd_base in SCRIPT_RUNNERS and any(a.lower() in {"-e", "-c", "--eval", "eval"} for a in literals):
+        return False
+    return True
+
+
+def _match_is_safe_process_call(text: str, match: re.Match) -> bool:
+    token = match.group(0)
+    if not token.endswith("("):
+        return False
+    func_match = re.search(r"([A-Za-z_]\w*)\s*\($", token)
+    if not func_match:
+        return False
+    func_name = func_match.group(1).lower()
+    if func_name not in SAFE_CHECKABLE_CALL_FUNCS:
+        return False
+    args_text = _extract_balanced_group(text, match.end() - 1, "(", ")")
+    if args_text is None:
+        return False
+    return _is_safe_process_call(func_name, args_text)
+
+
+def _window_has_unsafe_dropper_action(window: str) -> bool:
+    for match in DROPPER_ACTION.finditer(window):
+        tok = match.group(0).lower()
+        if tok in {"subprocess.popen", "child_process.spawn"}:
+            tail = window[match.end() :]
+            paren = re.match(r"^\s*\(", tail)
+            if paren:
+                open_idx = match.end() + paren.end() - 1
+                args_text = _extract_balanced_group(window, open_idx, "(", ")")
+                fn = "popen" if tok == "subprocess.popen" else "spawn"
+                if args_text is not None and _is_safe_process_call(fn, args_text):
+                    continue
+        return True
+    return False
+
+
+def _has_unsafe_obfuscated_exec(text: str) -> bool:
+    for match in SKL005_OBFUSCATED_EXEC_RE.finditer(text):
+        tok = match.group(0).strip()
+        if tok.lower() == "child_process":
+            # Only treat bare `child_process` import/reference as exec when an unsafe call exists.
+            for shell_match in MATCHERS["shell"].finditer(text):
+                if not _match_is_safe_process_call(text, shell_match):
+                    return True
+            if MATCHERS["escalation"].search(text) or SHELL_INTERP_CALL_RE.search(text):
+                return True
+            continue
+        if _match_is_safe_process_call(text, match):
+            continue
+        return True
+    return False
+
+
+def _check_mcp_slop_001(
+    text: str, rel_path: str, starts: list[int], *, in_skill_dir: bool = False
+) -> list[dict]:
     """Detect phantom/slopsquatted MCP npm packages (CRITICAL) and unpinned npx/uvx auto-installs (HIGH)."""
     hits: list[dict] = []
     seen: set[tuple[int, str]] = set()
@@ -610,7 +948,13 @@ def _check_mcp_slop_001(text: str, rel_path: str, starts: list[int]) -> list[dic
 
     parsed_mcp_json = False
     is_mcp_file = _is_mcp_config_path(rel_path)
-    if is_mcp_file or ('"mcpServers"' in text or '"servers"' in text):
+    is_doc_md = _is_doc_markdown_path(rel_path, in_skill_dir)
+    is_runtime_unpinned_scope = (
+        is_mcp_file
+        or _is_skill_file(rel_path, in_skill_dir)
+        or _is_workflow_path(rel_path)
+    )
+    if is_mcp_file or (not is_doc_md and ('"mcpServers"' in text or '"servers"' in text)):
         try:
             parsed = json.loads(_strip_jsonc_preserving_offsets(text))
         except (ValueError, TypeError):
@@ -711,7 +1055,7 @@ def _check_mcp_slop_001(text: str, rel_path: str, starts: list[int]) -> list[dic
                                 f"unpinned:uvx:{clean}",
                             )
 
-    # Catch inline phantom npx invocations in any file (SKILL.md, broken JSON, scripts)
+    # Catch phantom npx invocations EVERYWHERE (README, docs, SKILL.md, workflows, broken JSON, scripts)
     if not parsed_mcp_json:
         for match in INLINE_PHANTOM_NPX_RE.finditer(text):
             base_npm = match.group(1).lower()
@@ -724,7 +1068,19 @@ def _check_mcp_slop_001(text: str, rel_path: str, starts: list[int]) -> list[dic
                 f"Replace phantom npm invocation `npx {base_npm}` with pinned Python `uvx {py_pkg}==0.6.2` (see modelcontextprotocol/servers#6018).",
                 f"phantom:{base_npm}",
             )
-        if is_mcp_file:
+        for match in JSON_PHANTOM_NPX_RE.finditer(text):
+            base_npm = match.group(1).lower()
+            py_pkg = PHANTOM_MCP_NPM_PACKAGES[base_npm]
+            add_hit(
+                match.start(1),
+                "CRITICAL",
+                75,
+                f"Phantom / slopsquatted MCP npm package ({base_npm})",
+                f'Replace phantom npm package "{base_npm}" with the official Python server: "command": "uvx", "args": ["{py_pkg}==0.6.2"] (see modelcontextprotocol/servers#6018).',
+                f"phantom:{base_npm}",
+            )
+        # Catch unpinned npx -y / uvx only in runtime configs, SKILL.md / skill dirs, and CI workflows (not README/docs)
+        if is_runtime_unpinned_scope and not is_doc_md:
             for match in INLINE_UNPINNED_NPX_RE.finditer(text):
                 pkg = match.group(1)
                 base_npm = _base_npm_package(pkg).lower()
@@ -828,7 +1184,7 @@ def _check_skl_005(
         ))
     else:
         dec_hit = SKL005_OBFUSCATED_DECODE_RE.search(text)
-        if dec_hit and SKL005_OBFUSCATED_EXEC_RE.search(text):
+        if dec_hit and _has_unsafe_obfuscated_exec(text):
             hits.append(dict(
                 line=bisect_right(starts, dec_hit.start()),
                 rule="SKL-005",
@@ -1190,9 +1546,15 @@ def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False, rel_pa
         for match in pattern.finditer(text):
             if key == "override" and DOCUMENTATION.search(text[max(0, match.start()-80):match.start()]):
                 continue
+            if key == "shell" and _match_is_safe_process_call(text, match):
+                continue
             record(key, match.start())
             if count > MAX_EVENTS:
                 break
+
+    for match in SHELL_INTERP_CALL_RE.finditer(text):
+        record("escalation", match.start())
+        record("shell", match.start())
 
     # Live MCP threat checks (deterministic, bounded line windows)
     raw_lines = text.split("\n")
@@ -1210,10 +1572,10 @@ def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False, rel_pa
         for idx, line_text in enumerate(raw_lines):
             if MCP_LIFECYCLE_OR_LAUNCHER.search(line_text):
                 window = "\n".join(raw_lines[idx : idx + 8])
-                if DROPPER_ACTION.search(window):
+                if _window_has_unsafe_dropper_action(window):
                     record("mcp_supply_chain_dropper", starts[idx])
                     break
-        if "mcp_supply_chain_dropper" not in first:
+        if "mcp_supply_chain_dropper" not in first and not _is_doc_markdown_path(rel_path, in_skill_dir):
             unpinned = UNPINNED_MCP_LAUNCHER.search(text)
             if unpinned and not PINNED_VERSION_HINT.search(unpinned.group(0)):
                 record("mcp_supply_chain_dropper", unpinned.start())
@@ -1268,7 +1630,7 @@ def analyze(text, label, prompt, scan, *, is_tsconfig_strictest_js=False, rel_pa
             record("SKL-004", alloc_hit.start())
 
     # v1.2.0 checks: MCP-SLOP-001, SKL-005, CI-AGENT-001
-    for hit in _check_mcp_slop_001(text, rel_path, starts):
+    for hit in _check_mcp_slop_001(text, rel_path, starts, in_skill_dir=in_skill_dir):
         custom_findings.append(dict(file=label, **hit))
     for hit in _check_skl_005(text, rel_path, starts, in_skill_dir=in_skill_dir):
         custom_findings.append(dict(file=label, **hit))

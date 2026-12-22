@@ -67,6 +67,10 @@ CASES = [
     (r'MCP h\u006fst="0.0.0.0"', BIND),
     ('MCP h\u200bost="0.0.0.0"', BIND),
     ("exec(bytes.fromhex(''))", "mcp_supply_chain_dropper"),
+    ("import { spawn } from 'node:child_process';\nspawn(operatorBin, ['--stdio']);", None),
+    ("spawn(cmd, args, { shell: true })", "escalation"),
+    ("exec(`ls ${x}`)", "escalation"),
+    ("spawn('sh', ['-c', input])", "escalation"),
 ]
 
 

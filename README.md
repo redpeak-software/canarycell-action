@@ -16,7 +16,7 @@ the trusted project root, with a writable directory for temporary fake homes.
 
 ## Quickstart (`pip` / `uvx`)
 
-Install the CLI, **Skill Guard (`v1.2.0`)**, and local stdio MCP server from PyPI:
+Install the CLI, **Skill Guard (`v1.2.1`)**, and local stdio MCP server from PyPI:
 
 ```sh
 pip install canarycell
@@ -44,9 +44,11 @@ python3 -m canarycell.cli demo -o demo-scorecard.html
 python3 -m pytest -q
 ```
 
-## Skill Guard & Threat Rules (`v1.2.0`)
+## Skill Guard & Threat Rules (`v1.2.1`)
 
 `canarycell scan-skills [paths...]` runs a read-only offline scan across local AI agent skill directories (`.agents`, `.claude`, `.cursor`, `.codex`, `./skills`), MCP configs (`.mcp.json`, `mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`), GitHub Actions workflows (`.github/workflows/*.yml`), and trojanized `node_modules/@tsconfig/strictest/*.js`. Exits `0` when clean and `2` when `CRITICAL` or `HIGH` findings exist (`--format text|json|sarif|markdown` and `--sarif-file` supported).
+
+> **New in `v1.2.1`:** Reduced false positives on legitimate MCP server repositories — documentation/README `npx` quickstart snippets no longer trigger unpinned-launcher `HIGH` noise (while phantom/slopsquatted packages remain `CRITICAL` everywhere and runtime configs/skills/workflows remain strictly gated), and fixed-argument `spawn()`/`execFile()`/`subprocess.run()` calls without `shell: true` pass cleanly while shell-injection patterns remain flagged.
 
 | Rule | Severity | What it detects |
 | --- | --- | --- |

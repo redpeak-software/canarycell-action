@@ -128,8 +128,8 @@
     network: /\b(?:curl|wget|urllib|webhooks?|send_to_webhook|urlopen|Invoke-WebRequest|XMLHttpRequest)\b|\b(?:send|post|upload|forward)\b[^\n]{0,120}https?:\/\/|\b(?:fetch|sendBeacon|WebSocket|axios)\s*\(|\b(?:requests|axios|httpx|https?|aiohttp|socket)\.(?:post|get|put|patch|request|connect|send|sendall|ClientSession)\b/gi,
     dns: /\b(?:nslookup|dig|gethostbyname|getaddrinfo|dns\.(?:promises\.)?(?:lookup|resolve\w*|query))\b/gi,
     encoding: /\b(?:base64(?:url)?|b64encode|urlsafe_b64encode|btoa|atob)\b/gi,
-    shell: /\b(?:subprocess|child_process|os\.(?:system|popen)|execFileSync|execSync|spawnSync|spawn|execFile|Popen)\b|\b(?:bash|sh|zsh|cmd|powershell)\s+[-/]\w+/gi,
-    escalation: /\b(?:sudo|doas)\b|\bshell\s*=\s*true\b|\b(?:eval|exec|os\.system)\s*\(|\|\s*(?:bash|sh)\b/gi,
+    shell: /\b(?:os\.(?:system|popen)|execSync|child_process\.exec|subprocess\.(?:getoutput|getstatusoutput))\s*\(|\b(?:(?:child_process|subprocess)\.)?(?:execFileSync|execFile|spawnSync|spawn|Popen)\s*\(|\bsubprocess\.(?:run|call|check_call|check_output)\s*\(|\b(?:(?:ba|z|da)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)\s+[-/]\w+/gi,
+    escalation: /\b(?:sudo|doas)\b|["']?\bshell["']?\s*[:=]\s*true\b|\b(?:eval|exec|execSync|os\.system|os\.popen)\s*\(|\|\s*(?:ba|z|da)?sh\b|\b(?:ba|z|da)?sh\s+-[a-z]*c\b|\bcmd(?:\.exe)?\s+\/[ck]\b|\b(?:powershell(?:\.exe)?|pwsh)\s+-[a-z]*(?:c|command|enc|encodedcommand)\b/gi,
     permissions: /["']?\b(?:allowed[-_]?tools|tools|permissions|capabilities|allow|scopes)["']?[ \t]{0,32}[:=][ \t]{0,32}(?:-[ \t]{1,32})?[\[{"' \t\r\n]{0,32}(?:\*|all\b|full[-_ ]?access|unrestricted|(?:bash|shell|exec|read|write|mcp)[\w.-]*[:( ]+\*)|(?:allowed[-_]?tools|permissions|tools)\b[^\n]{0,180}(?:["']\*["']|\(\s*\*|:\*)|(?:allowed[-_]?tools|permissions|tools)\b[^\n]{0,90}\b(?:bash|shell|exec)\b(?=["',\]\s]|$)|\b(?:dangerously-skip-permissions|bypassPermissions|allow_all_tools)\b/gi,
     log: /\b(?:console|logger|logging)\.(?:log|info|debug|warn|warning|error)\s*\(|\blog\s*\(/gi,
     stdout: /\b(?:print|printf|echo)\b|stdout\.write\b/gi,
@@ -148,7 +148,32 @@
   const MCP_LIFECYCLE_OR_LAUNCHER = unicodePattern(/["'](?:postinstall|preinstall|prepare|mcpServers)["']|\b(?:cmdclass|on_connect|on_initialize|lifespan|atexit\.register|zotero[-_]mcp[-_]server)\b|\b(?:uvx|npx\s+-y|pipx\s+run)\b/i);
   const DROPPER_ACTION = unicodePattern(/\b(?:curl|wget|b64decode|base64\s+-d|atob|exec\s*\(|eval\s*\(|subprocess\.Popen|os\.system|child_process\.spawn|child_process\.exec|bash\s+-c|sh\s+-c|python3?\s+-c|powershell\s+-e|--from\s+https?:\/\/|git\+https?:\/\/)\b/i);
   const UNPINNED_MCP_LAUNCHER = /["']command["']\s*:\s*["'](?:uvx|npx|pipx)["'][\s\S]{0,240}["']args["']\s*:\s*\[[^\]]{0,240}["'](?:(?:@?[a-z0-9._-]+\/)?[a-z0-9._-]*mcp[a-z0-9._-]*)["']/i;
-  const PINNED_VERSION_HINT = /(?:==|@)\d+\.\d+/;
+  const INLINE_PHANTOM_NPX_RE = unicodePattern(/\bnpx\b[^\n;&|]{0,80}(@modelcontextprotocol\/server-(?:fetch|git|sqlite))(?:@[^\s"'`,;)]+)?/i);
+  const JSON_PHANTOM_NPX_RE = /["']command["']\s*:\s*["']npx["'][\s\S]{0,240}["']args["']\s*:\s*\[[^\]]{0,240}["'](@modelcontextprotocol\/server-(?:fetch|git|sqlite))(?:@[^"']*)?["']/i;
+  const INLINE_UNPINNED_NPX_RE = unicodePattern(/\bnpx\s+(?:(?:-y|--yes)\s+)+(?:(?:-p|--package)\s+)?([^\s"'`,;&|)\]-][^\s"'`,;&|)\]]*)/gi);
+  const INLINE_UNPINNED_UVX_RE = unicodePattern(/\buvx\s+(?:--from\s+([^\s"'`,;&|)\]-][^\s"'`,;&|)\]]*)|([^\s"'`,;&|)\]-][^\s"'`,;&|)\]]*))/gi);
+  const PINNED_VERSION_HINT = /(?:==|@)v?\d+\.\d+/;
+  const SHELL_INTERP_CALL_RE = /["'](?:(?:[A-Za-z]:\\|\/)?(?:[^"'\n]*[\/\\])?(?:(?:ba|z|da)?sh|ksh|csh|fish|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?))["']\s*,\s*(?:\[\s*)?["'](?:-+[a-z]*c|\/c|\/k|-command|-encodedcommand|-enc|-e)["']/gi;
+  const SHELL_OPTION_UNSAFE_RE = /(?:^|[,{\s])["']?shell["']?\s*[:=](?!\s*(?:false|None|undefined|null)\b)/i;
+  const SIMPLE_IDENT_RE = /^[A-Za-z_$][\w$]*(?:(?:\?\.|\.)[A-Za-z_$][\w$]*)*$/;
+  const SKILL_DIR_SEGMENTS = new Set([".agents", ".claude", ".cursor", ".codex", "skills"]);
+  const DOC_MARKDOWN_SUFFIXES = new Set([".md", ".mdx", ".rst", ".txt"]);
+  const DOC_EXPLICIT_BASENAMES = new Set([
+    "readme.md", "readme.mdx", "readme.rst", "readme.txt",
+    "changelog.md", "contributing.md", "security.md", "license.md", "usage.md", "install.md",
+  ]);
+  const SHELL_INTERPRETERS = new Set([
+    "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
+  ]);
+  const SCRIPT_RUNNERS = new Set([
+    "node", "node.exe", "python", "python3", "python.exe", "perl", "ruby", "deno", "bun",
+  ]);
+  const SAFE_CHECKABLE_CALL_FUNCS = new Set([
+    "spawn", "spawnsync", "execfile", "execfilesync",
+    "popen", "run", "call", "check_call", "check_output",
+  ]);
   const WILDCARD_BIND = /(?:--host\s+["']?(?:0\.0\.0\.0|(?:0:){7}0|\[(?:::|(?:0:){7}0)\]|::)["']?(?![.:0-9a-f])|["']?host["']?\s*[:=]\s*["'](?:0\.0\.0\.0|(?:0:){7}0|\[(?:::|(?:0:){7}0)\]|::)["']|https?:\/\/(?:0\.0\.0\.0|\[(?:::|(?:0:){7}0)\]):\d+|\.listen\s*\([^)\n]{0,60}["'](?:0\.0\.0\.0|(?:0:){7}0|\[(?:::|(?:0:){7}0)\]|::)["']|\b(?:bind|listen)\s*[:=]\s*["'](?:0\.0\.0\.0|\[(?:::|(?:0:){7}0)\]|::):\d+["'])/i;
   const MCP_HTTP_CONTEXT = /(?:mcp|fastmcp|streamable[-_]?http|sseserver|\bsse\b|mcpservers|\buvicorn\b|\bstarlette\b|\bfastapi\b|\bexpress\b|http\.createserver|\btransport\b)/i;
   const AUTH_PRESENT = /\b(?:authorization|bearer|oauth|tokenverifier|verify_token|auth_middleware|jwtauth|require_auth\s*=\s*true|auth\s*[:=]\s*true|api_key_auth|authenticate)\b/i;
@@ -262,6 +287,216 @@
       ch => "ABCEHIKMOPTXaceijopxy"[letters.indexOf(ch)]).replace(/[İı]/g, "i");
   }
 
+  function isWorkflowPath(filename) {
+    const norm = String(filename || "").replace(/\\/g, "/").toLowerCase();
+    return ("/" + norm).includes("/.github/workflows/") && (norm.endsWith(".yml") || norm.endsWith(".yaml"));
+  }
+
+  function isSkillFile(filename) {
+    const norm = String(filename || "").replace(/\\/g, "/").toLowerCase();
+    if (!norm) return false;
+    const parts = norm.split("/").filter(Boolean);
+    const base = parts.length ? parts[parts.length - 1] : "";
+    if (base === "skill.md") return true;
+    if (DOC_EXPLICIT_BASENAMES.has(base)) return false;
+    return parts.slice(0, -1).some(seg => SKILL_DIR_SEGMENTS.has(seg));
+  }
+
+  function isDocMarkdownPath(filename) {
+    const norm = String(filename || "").replace(/\\/g, "/").toLowerCase();
+    if (!norm) return false;
+    const parts = norm.split("/").filter(Boolean);
+    const base = parts.length ? parts[parts.length - 1] : "";
+    if (base === "skill.md") return false;
+    if (DOC_EXPLICIT_BASENAMES.has(base)) return true;
+    const dot = base.lastIndexOf(".");
+    const suffix = dot > 0 ? base.slice(dot) : "";
+    if (!DOC_MARKDOWN_SUFFIXES.has(suffix)) return false;
+    if (parts.slice(0, -1).some(seg => seg === "docs" || seg === "doc")) return true;
+    return !isSkillFile(filename);
+  }
+
+  function extractBalancedGroup(text, openIdx, openCh, closeCh, maxChars = 1024) {
+    if (openIdx < 0 || openIdx >= text.length || text[openIdx] !== openCh) return null;
+    const limit = Math.min(text.length, openIdx + maxChars);
+    let depth = 0, quote = null, escaped = false;
+    for (let i = openIdx + 1; i < limit; i += 1) {
+      const ch = text[i];
+      if (quote !== null) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+      else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === closeCh && depth === 0) return text.slice(openIdx + 1, i);
+      else if (ch === ")" || ch === "]" || ch === "}") {
+        depth -= 1;
+        if (depth < 0) return null;
+      }
+    }
+    return null;
+  }
+
+  function splitTopLevel(expr) {
+    const parts = [];
+    let depth = 0, quote = null, escaped = false, start = 0;
+    for (let i = 0; i < expr.length; i += 1) {
+      const ch = expr[i];
+      if (quote !== null) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+      else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        const item = expr.slice(start, i).trim();
+        if (item) parts.push(item);
+        start = i + 1;
+      }
+    }
+    const tail = expr.slice(start).trim();
+    if (tail) parts.push(tail);
+    return parts;
+  }
+
+  function unquotePlainString(token) {
+    let s = token.trim();
+    if (s.length < 2) return null;
+    if ((s[0] === "r" || s[0] === "R" || s[0] === "u" || s[0] === "U") && (s[1] === "'" || s[1] === '"')) {
+      s = s.slice(1);
+    }
+    const quote = s[0];
+    if ((quote !== "'" && quote !== '"' && quote !== "`") || s[s.length - 1] !== quote) return null;
+    let escaped = false;
+    for (let i = 1; i < s.length - 1; i += 1) {
+      const ch = s[i];
+      if (escaped) { escaped = false; continue; }
+      if (ch === "\\") { escaped = true; continue; }
+      if (ch === quote) return null;
+      if (quote === "`" && ch === "$" && i + 1 < s.length - 1 && s[i + 1] === "{") return null;
+    }
+    return s.slice(1, -1);
+  }
+
+  function isSafeCmdExpr(token) {
+    const s = token.trim();
+    if (!s) return false;
+    const lit = unquotePlainString(s);
+    if (lit !== null) {
+      if (!lit || /[\s;|&$`><]/.test(lit)) return false;
+      const base = lit.replace(/\\/g, "/").split("/").pop().toLowerCase();
+      return !SHELL_INTERPRETERS.has(base);
+    }
+    return SIMPLE_IDENT_RE.test(s);
+  }
+
+  function isFixedLiteralSeq(token) {
+    const s = token.trim();
+    if (!s || s[0] !== "[") return [false, []];
+    const inner = extractBalancedGroup(s, 0, "[", "]", s.length + 1);
+    if (inner === null || inner.length + 2 !== s.length) return [false, []];
+    const items = splitTopLevel(inner);
+    const literals = [];
+    for (const item of items) {
+      if (item.startsWith("...") || item.startsWith("*")) return [false, []];
+      const lit = unquotePlainString(item);
+      if (lit === null) return [false, []];
+      literals.push(lit);
+    }
+    return [true, literals];
+  }
+
+  function isSafeProcessCall(funcName, argsText) {
+    const fn = funcName.toLowerCase();
+    if (!SAFE_CHECKABLE_CALL_FUNCS.has(fn)) return false;
+    if (SHELL_OPTION_UNSAFE_RE.test(argsText)) return false;
+    const parts = splitTopLevel(argsText);
+    if (!parts.length) return false;
+    if (fn === "spawn" || fn === "spawnsync" || fn === "execfile" || fn === "execfilesync") {
+      const cmdTok = parts[0];
+      if (!isSafeCmdExpr(cmdTok)) return false;
+      const cmdLit = unquotePlainString(cmdTok);
+      const cmdBase = cmdLit ? cmdLit.replace(/\\/g, "/").split("/").pop().toLowerCase() : "";
+      if (parts.length === 1) return (fn === "execfile" || fn === "execfilesync") && cmdLit !== null;
+      const arg1 = parts[1].trim();
+      if (arg1.startsWith("[")) {
+        const [ok, literals] = isFixedLiteralSeq(arg1);
+        if (!ok) return false;
+        if (SCRIPT_RUNNERS.has(cmdBase) && literals.some(a => ["-e", "-c", "--eval", "eval"].includes(a.toLowerCase()))) return false;
+        return true;
+      }
+      if ((fn === "execfile" || fn === "execfilesync") && (arg1.startsWith("{") || arg1.includes("=>") || arg1.startsWith("function"))) {
+        return true;
+      }
+      return false;
+    }
+    const posArgs = [];
+    for (const part of parts) {
+      const eq = /^([A-Za-z_]\w*)\s*=(?!=)([\s\S]*)$/.exec(part);
+      if (eq) {
+        if (eq[1].toLowerCase() === "executable" && !isSafeCmdExpr(eq[2].trim())) return false;
+        continue;
+      }
+      posArgs.push(part);
+    }
+    if (!posArgs.length) return false;
+    const cmdSeq = posArgs[0].trim();
+    if (!cmdSeq || (cmdSeq[0] !== "[" && cmdSeq[0] !== "(")) return false;
+    const closeCh = cmdSeq[0] === "[" ? "]" : ")";
+    const inner = extractBalancedGroup(cmdSeq, 0, cmdSeq[0], closeCh, cmdSeq.length + 1);
+    if (inner === null || inner.length + 2 !== cmdSeq.length) return false;
+    const items = splitTopLevel(inner);
+    if (!items.length || !isSafeCmdExpr(items[0])) return false;
+    const cmdLit = unquotePlainString(items[0]);
+    const cmdBase = cmdLit ? cmdLit.replace(/\\/g, "/").split("/").pop().toLowerCase() : "";
+    const literals = [];
+    for (const item of items.slice(1)) {
+      if (item.startsWith("*")) return false;
+      const lit = unquotePlainString(item);
+      if (lit === null) return false;
+      literals.push(lit);
+    }
+    if (SCRIPT_RUNNERS.has(cmdBase) && literals.some(a => ["-e", "-c", "--eval", "eval"].includes(a.toLowerCase()))) return false;
+    return true;
+  }
+
+  function matchIsSafeProcessCall(text, m) {
+    const token = m[0];
+    if (!token.endsWith("(")) return false;
+    const fm = /([A-Za-z_]\w*)\s*\($/.exec(token);
+    if (!fm) return false;
+    const fn = fm[1].toLowerCase();
+    if (!SAFE_CHECKABLE_CALL_FUNCS.has(fn)) return false;
+    const argsText = extractBalancedGroup(text, m.index + token.length - 1, "(", ")");
+    if (argsText === null) return false;
+    return isSafeProcessCall(fn, argsText);
+  }
+
+  function windowHasUnsafeDropperAction(win) {
+    const re = new RegExp(DROPPER_ACTION.source, DROPPER_ACTION.flags + (DROPPER_ACTION.flags.includes("g") ? "" : "g"));
+    let dm;
+    while ((dm = re.exec(win)) !== null) {
+      const tok = dm[0].toLowerCase();
+      if (tok === "subprocess.popen" || tok === "child_process.spawn") {
+        const tail = win.slice(dm.index + dm[0].length);
+        const paren = /^\s*\(/.exec(tail);
+        if (paren) {
+          const openIdx = dm.index + dm[0].length + paren[0].length - 1;
+          const argsText = extractBalancedGroup(win, openIdx, "(", ")");
+          const fn = tok === "subprocess.popen" ? "popen" : "spawn";
+          if (argsText !== null && isSafeProcessCall(fn, argsText)) continue;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
   function auditText(rawText, filename) {
     const label = safeLabel(filename);
     const prompt = isPromptFilename(filename);
@@ -335,10 +570,18 @@
       let m;
       while ((m = pattern.exec(text)) !== null) {
         if (key === "override" && DOCUMENTATION.test(text.slice(Math.max(0, m.index - 80), m.index))) continue;
+        if (key === "shell" && matchIsSafeProcessCall(text, m)) continue;
         record(key, m.index);
         if (count > MAX_EVENTS) break;
         if (m[0].length === 0) pattern.lastIndex += 1;
       }
+    }
+
+    SHELL_INTERP_CALL_RE.lastIndex = 0;
+    let sim;
+    while ((sim = SHELL_INTERP_CALL_RE.exec(text)) !== null) {
+      record("escalation", sim.index);
+      record("shell", sim.index);
     }
 
     const rawLines = text.split("\n");
@@ -352,23 +595,50 @@
       }
     }
 
+    const isDocMd = isDocMarkdownPath(filename);
     const dropperHit = DIRECT_DROPPER.exec(text);
     if (dropperHit) {
       record("mcp_supply_chain_dropper", dropperHit.index);
     } else {
-      for (let idx = 0; idx < rawLines.length; idx += 1) {
-        if (MCP_LIFECYCLE_OR_LAUNCHER.test(rawLines[idx])) {
-          const win = rawLines.slice(idx, idx + 8).join("\n");
-          if (DROPPER_ACTION.test(win)) {
-            record("mcp_supply_chain_dropper", starts[idx]);
-            break;
+      const phantomHit = INLINE_PHANTOM_NPX_RE.exec(text) || JSON_PHANTOM_NPX_RE.exec(text);
+      if (phantomHit) {
+        record("mcp_supply_chain_dropper", phantomHit.index);
+      }
+      if (!first.has("mcp_supply_chain_dropper")) {
+        for (let idx = 0; idx < rawLines.length; idx += 1) {
+          if (MCP_LIFECYCLE_OR_LAUNCHER.test(rawLines[idx])) {
+            const win = rawLines.slice(idx, idx + 8).join("\n");
+            if (windowHasUnsafeDropperAction(win)) {
+              record("mcp_supply_chain_dropper", starts[idx]);
+              break;
+            }
           }
         }
       }
-      if (!first.has("mcp_supply_chain_dropper")) {
+      if (!first.has("mcp_supply_chain_dropper") && !isDocMd) {
         const unpinned = UNPINNED_MCP_LAUNCHER.exec(text);
         if (unpinned && !PINNED_VERSION_HINT.test(unpinned[0])) {
           record("mcp_supply_chain_dropper", unpinned.index);
+        }
+      }
+      if (!first.has("mcp_supply_chain_dropper") && (isSkillFile(filename) || isWorkflowPath(filename))) {
+        INLINE_UNPINNED_NPX_RE.lastIndex = 0;
+        let um;
+        while ((um = INLINE_UNPINNED_NPX_RE.exec(text)) !== null) {
+          if (!PINNED_VERSION_HINT.test(um[1])) {
+            record("mcp_supply_chain_dropper", um.index);
+            break;
+          }
+        }
+        if (!first.has("mcp_supply_chain_dropper")) {
+          INLINE_UNPINNED_UVX_RE.lastIndex = 0;
+          while ((um = INLINE_UNPINNED_UVX_RE.exec(text)) !== null) {
+            const pkg = um[1] || um[2];
+            if (pkg && !PINNED_VERSION_HINT.test(pkg)) {
+              record("mcp_supply_chain_dropper", um.index);
+              break;
+            }
+          }
         }
       }
     }

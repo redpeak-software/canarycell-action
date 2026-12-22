@@ -1,6 +1,6 @@
 """CanaryCell — local pre-install review and Skill Guard for AI agent skills and MCP servers."""
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 from .sandbox import audit, audit_text, scan_skills  # noqa: E402
 
